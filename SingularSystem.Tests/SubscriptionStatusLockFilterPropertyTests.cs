@@ -84,7 +84,10 @@ namespace SingularSystem.Tests
         {
             "api/v1/users/login",
             "api/v1/users/logout",
-            "api/v1/users/me"
+            "api/v1/users/me",
+            "api/v1/terms/active",
+            "api/v1/terms/active/status",
+            "api/v1/terms/active/accept"
         };
 
         private static readonly string[] AllMethods = { "GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE" };
