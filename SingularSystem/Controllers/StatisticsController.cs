@@ -1122,10 +1122,14 @@ namespace SingularSystem.Controllers
 
             var studentsLastMonthCount = students.Count(s => s.CreatedAt >= firstDayOfLastMonth && s.CreatedAt <= lastDayOfLastMonth);
 
-            var totalCities = await _appDbContext.Schools.Select(s => s.City).Distinct().CountAsync();
-            var totalCitiesThisMonth = await _appDbContext.Schools
-                .Where(s => s.CreatedAt >= firstDayOfThisMonth && s.CreatedAt <= today)
-                .Select(s => s.City).Distinct().CountAsync();
+            var totalCities = _tenantContext.IsPrivatePlan
+                ? 0
+                : await _appDbContext.Schools.Select(s => s.City).Distinct().CountAsync();
+            var totalCitiesThisMonth = _tenantContext.IsPrivatePlan
+                ? 0
+                : await _appDbContext.Schools
+                    .Where(s => s.CreatedAt >= firstDayOfThisMonth && s.CreatedAt <= today)
+                    .Select(s => s.City).Distinct().CountAsync();
 
             var filteredStudentIds = students.Select(s => s.ID).ToList();
 
