@@ -1,0 +1,33 @@
+meta {
+  name: 09 Sem assinatura (401)
+  type: http
+  seq: 9
+}
+
+post {
+  url: {{baseUrl}}/api/v1/integrations/checkout/webhook
+  body: json
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+}
+
+body:json {
+  {
+    "order_id": "bru-nosig-001",
+    "webhook_event_type": "order_approved",
+    "Customer": { "email": "invasor@exemplo.com" },
+    "product_id": "kiwify-plan-golden"
+  }
+}
+
+assert {
+  res.status: eq 401
+  res.body.success: eq false
+}
+
+docs {
+  Sem o query param `signature`. Esperado: 401, sem nenhum efeito de negocio.
+}

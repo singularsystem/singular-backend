@@ -1,0 +1,32 @@
+meta {
+  name: 03 Token invalido (400)
+  type: http
+  seq: 3
+}
+
+post {
+  url: {{baseUrl}}/api/v1/users/complete-first-access
+  body: json
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+}
+
+body:json {
+  {
+    "email": "{{buyerEmail}}",
+    "token": "token-invalido",
+    "newPassword": "Singular@2026"
+  }
+}
+
+assert {
+  res.status: eq 400
+  res.body.success: eq false
+}
+
+docs {
+  Token invalido, expirado ou ja usado. Esperado: 400 com data.canResend = true, sem alterar a senha.
+}

@@ -1,0 +1,40 @@
+meta {
+  name: 11 JSON malformado (400)
+  type: http
+  seq: 11
+}
+
+post {
+  url: {{baseUrl}}/api/v1/integrations/checkout/webhook?signature={{signature}}
+  body: text
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+}
+
+body:text {
+  {{rawBody}}
+}
+
+script:pre-request {
+  const CryptoJS = require("crypto-js");
+
+  // Corpo NAO e JSON valido, mas esta corretamente assinado.
+  const body = '{"order_id": "bru-bad-json", "webhook_event_type": ';
+
+  const signature = CryptoJS.HmacSHA1(body, bru.getEnvVar("webhookToken")).toString(CryptoJS.enc.Hex);
+
+  bru.setVar("rawBody", body);
+  bru.setVar("signature", signature);
+}
+
+assert {
+  res.status: eq 400
+  res.body.success: eq false
+}
+
+docs {
+  Assinatura valida, JSON invalido. Esperado: 400, sem registro de idempotencia e sem job.
+}
