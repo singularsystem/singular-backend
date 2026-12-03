@@ -1,0 +1,41 @@
+meta {
+  name: Login admin
+  type: http
+  seq: 1
+}
+
+post {
+  url: {{baseUrl}}/api/v1/users/login
+  body: json
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+}
+
+body:json {
+  {
+    "email": "{{adminEmail}}",
+    "password": "{{adminPassword}}",
+    "rememberMe": false
+  }
+}
+
+script:post-response {
+  const token = res.body && res.body.data && res.body.data.token;
+  if (token) {
+    bru.setVar("adminToken", token);
+  }
+}
+
+assert {
+  res.status: eq 200
+  res.body.success: eq true
+  res.body.data.token: isString
+}
+
+docs {
+  Autentica um usuario com role Admin e guarda o JWT em `adminToken`.
+  Necessario para os requests de Painel de Auditoria e Reenvio de primeiro acesso.
+}

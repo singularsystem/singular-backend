@@ -1,0 +1,52 @@
+meta {
+  name: 06 Renovacao de assinatura
+  type: http
+  seq: 6
+}
+
+post {
+  url: {{baseUrl}}/api/v1/integrations/checkout/webhook?signature={{signature}}
+  body: text
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+}
+
+body:text {
+  {{rawBody}}
+}
+
+script:pre-request {
+  const CryptoJS = require("crypto-js");
+
+  const body = JSON.stringify({
+    order_id: bru.getVar("orderId"),
+    webhook_event_type: "subscription_renewed",
+    order_status: "paid",
+    Customer: { email: bru.getEnvVar("buyerEmail") },
+    product_id: bru.getEnvVar("productStandard")
+  });
+
+  const signature = CryptoJS.HmacSHA1(body, bru.getEnvVar("webhookToken")).toString(CryptoJS.enc.Hex);
+
+  bru.setVar("rawBody", body);
+  bru.setVar("signature", signature);
+}
+
+assert {
+  res.status: eq 200
+  res.body.success: eq true
+}
+
+docs {
+  Renovacao de uma assinatura existente (usa o `orderId` do ultimo pedido).
+
+  Esperado apos o job:
+  - StartDate = agora e EndDate = StartDate + periodo do plano (PeriodMonths do mapeamento, default 1 mes).
+  - Status volta para Active se estava PastDue ou Suspended.
+
+  Observacao: o mesmo order_id com o mesmo tipo de evento so e processado uma vez. Para renovar de novo,
+  rode antes um request de compra (01, 03 ou 05) para gerar um orderId novo.
+}
