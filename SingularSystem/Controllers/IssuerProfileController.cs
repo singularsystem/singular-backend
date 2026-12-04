@@ -1,18 +1,11 @@
 using System;
-using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Configuration;
-using Microsoft.Extensions.Logging;
 using SingularSystem.DTOs;
-using SingularSystem.Models;
-using SingularSystem.Models.Entities;
-using SingularSystem.Services;
+using SingularSystem.Interfaces;
 
 namespace SingularSystem.Controllers;
 
@@ -21,63 +14,18 @@ namespace SingularSystem.Controllers;
 [Authorize]
 public class IssuerProfileController : BaseController
 {
-    private readonly AppDbContext _context;
-    private readonly IIssuerLogoStore _logoStore;
-    private readonly UserManager<ApplicationUser> _userManager;
-    private readonly IConfiguration _configuration;
-    private readonly ILogger<IssuerProfileController> _logger;
+    private readonly IIssuerProfileService _service;
 
-    public IssuerProfileController(
-        AppDbContext context,
-        IIssuerLogoStore logoStore,
-        UserManager<ApplicationUser> userManager,
-        IConfiguration configuration,
-        ILogger<IssuerProfileController> logger)
+    public IssuerProfileController(IIssuerProfileService service)
     {
-        _context = context;
-        _logoStore = logoStore;
-        _userManager = userManager;
-        _configuration = configuration;
-        _logger = logger;
+        _service = service;
     }
 
     [HttpGet]
     public async Task<ActionResult<IssuerProfileResponse>> GetProfile(CancellationToken ct)
     {
-        var userId = CurrentUserId;
-        var profile = await _context.IssuerProfiles
-            .AsNoTracking()
-            .FirstOrDefaultAsync(p => p.UserId == userId, ct);
-
-        if (profile == null)
-        {
-            var user = await _userManager.FindByIdAsync(userId);
-            var defaultName = user?.FullName ?? user?.UserName ?? IssuerHeaderModelFactory.DefaultBrandName;
-
-            return Ok(new IssuerProfileResponse(
-                Id: Guid.Empty,
-                DisplayName: defaultName,
-                ProfessionalRegistration: null,
-                Phone: user?.PhoneNumber,
-                Email: user?.Email,
-                LogoUrl: null,
-                UpdatedAt: DateTime.UtcNow));
-        }
-
-        string? logoUrl = null;
-        if (!string.IsNullOrWhiteSpace(profile.LogoObjectKey))
-        {
-            logoUrl = _logoStore.GetPreviewUrl(profile.LogoObjectKey, TimeSpan.FromMinutes(60));
-        }
-
-        return Ok(new IssuerProfileResponse(
-            Id: profile.Id,
-            DisplayName: profile.DisplayName,
-            ProfessionalRegistration: profile.ProfessionalRegistration,
-            Phone: profile.Phone,
-            Email: profile.Email,
-            LogoUrl: logoUrl,
-            UpdatedAt: profile.UpdatedAt));
+        var response = await _service.GetProfileAsync(CurrentUserId, ct);
+        return Ok(response);
     }
 
     [HttpPut]
@@ -85,53 +33,15 @@ public class IssuerProfileController : BaseController
         [FromBody] UpdateIssuerProfileRequest request,
         CancellationToken ct)
     {
-        if (string.IsNullOrWhiteSpace(request.DisplayName))
+        try
         {
-            return BadRequest(new { message = "O nome de exibição (DisplayName) é obrigatório." });
+            var response = await _service.UpsertProfileAsync(CurrentUserId, request, ct);
+            return Ok(response);
         }
-
-        var userId = CurrentUserId;
-        var profile = await _context.IssuerProfiles
-            .FirstOrDefaultAsync(p => p.UserId == userId, ct);
-
-        if (profile == null)
+        catch (ArgumentException ex)
         {
-            profile = new IssuerProfile
-            {
-                UserId = userId,
-                DisplayName = request.DisplayName.Trim(),
-                ProfessionalRegistration = string.IsNullOrWhiteSpace(request.ProfessionalRegistration) ? null : request.ProfessionalRegistration.Trim(),
-                Phone = string.IsNullOrWhiteSpace(request.Phone) ? null : request.Phone.Trim(),
-                Email = string.IsNullOrWhiteSpace(request.Email) ? null : request.Email.Trim(),
-                UpdatedAt = DateTime.UtcNow
-            };
-            _context.IssuerProfiles.Add(profile);
+            return BadRequest(new { message = ex.Message });
         }
-        else
-        {
-            profile.DisplayName = request.DisplayName.Trim();
-            profile.ProfessionalRegistration = string.IsNullOrWhiteSpace(request.ProfessionalRegistration) ? null : request.ProfessionalRegistration.Trim();
-            profile.Phone = string.IsNullOrWhiteSpace(request.Phone) ? null : request.Phone.Trim();
-            profile.Email = string.IsNullOrWhiteSpace(request.Email) ? null : request.Email.Trim();
-            profile.UpdatedAt = DateTime.UtcNow;
-        }
-
-        await _context.SaveChangesAsync(ct);
-
-        string? logoUrl = null;
-        if (!string.IsNullOrWhiteSpace(profile.LogoObjectKey))
-        {
-            logoUrl = _logoStore.GetPreviewUrl(profile.LogoObjectKey, TimeSpan.FromMinutes(60));
-        }
-
-        return Ok(new IssuerProfileResponse(
-            Id: profile.Id,
-            DisplayName: profile.DisplayName,
-            ProfessionalRegistration: profile.ProfessionalRegistration,
-            Phone: profile.Phone,
-            Email: profile.Email,
-            LogoUrl: logoUrl,
-            UpdatedAt: profile.UpdatedAt));
     }
 
     [HttpPost("logo")]
@@ -139,63 +49,14 @@ public class IssuerProfileController : BaseController
         IFormFile? file,
         CancellationToken ct)
     {
-        if (file == null || file.Length == 0)
+        try
         {
-            return BadRequest(new { message = "Arquivo de logotipo ausente ou vazio." });
+            var response = await _service.UploadLogoAsync(CurrentUserId, file!, ct);
+            return Ok(response);
         }
-
-        long maxBytes = LogoValidator.DefaultMaxBytes;
-        if (long.TryParse(_configuration["Issuer:LogoMaxBytes"], out var cfgMax) && cfgMax > 0)
+        catch (InvalidOperationException ex)
         {
-            maxBytes = cfgMax;
+            return BadRequest(new { message = ex.Message });
         }
-
-        int minWidthPx = LogoValidator.DefaultMinWidthPx;
-        if (int.TryParse(_configuration["Issuer:LogoMinWidthPx"], out var cfgMinW) && cfgMinW > 0)
-        {
-            minWidthPx = cfgMinW;
-        }
-
-        byte[] fileBytes;
-        using (var ms = new MemoryStream())
-        {
-            await file.CopyToAsync(ms, ct);
-            fileBytes = ms.ToArray();
-        }
-
-        var validation = LogoValidator.Validate(fileBytes, file.ContentType, maxBytes, minWidthPx);
-        if (!validation.IsValid || validation.Logo == null)
-        {
-            return BadRequest(new { message = validation.Error ?? "Logotipo inválido." });
-        }
-
-        var userId = CurrentUserId;
-        var profile = await _context.IssuerProfiles
-            .FirstOrDefaultAsync(p => p.UserId == userId, ct);
-
-        if (profile == null)
-        {
-            var user = await _userManager.FindByIdAsync(userId);
-            var defaultName = user?.FullName ?? user?.UserName ?? IssuerHeaderModelFactory.DefaultBrandName;
-
-            profile = new IssuerProfile
-            {
-                UserId = userId,
-                DisplayName = defaultName,
-                UpdatedAt = DateTime.UtcNow
-            };
-            _context.IssuerProfiles.Add(profile);
-            await _context.SaveChangesAsync(ct);
-        }
-
-        var objectKey = await _logoStore.SaveAsync(profile.Id, validation.Logo, ct);
-        profile.LogoObjectKey = objectKey;
-        profile.LogoContentType = validation.Logo.ContentType;
-        profile.UpdatedAt = DateTime.UtcNow;
-
-        await _context.SaveChangesAsync(ct);
-
-        var previewUrl = _logoStore.GetPreviewUrl(objectKey, TimeSpan.FromMinutes(60));
-        return Ok(new IssuerLogoUploadResponse(previewUrl));
     }
 }
