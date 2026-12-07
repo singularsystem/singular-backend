@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Security.Cryptography;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Hangfire;
@@ -70,16 +72,35 @@ namespace SingularSystem.Jobs
         {
             ArgumentNullException.ThrowIfNull(request);
 
-            var dedupSuffix = string.IsNullOrWhiteSpace(request.ResendNonce)
-                ? request.EmailType.ToString()
-                : $"{request.EmailType}-{request.ResendNonce}";
-            var dedupAction = CheckoutJobIds.ForEmail(request.Gateway, request.ExternalOrderId, dedupSuffix);
-            if (dedupAction.Length > 50)
+            var isNoncedPasswordReset =
+                request.EmailType == CheckoutEmailType.PasswordReset &&
+                !string.IsNullOrWhiteSpace(request.ResendNonce);
+
+            string dedupAction;
+            if (isNoncedPasswordReset)
             {
-                dedupAction = dedupAction[..50];
+                // Preserva o Nonce_Email na chave (sem truncamento de 50 chars) para permitir pedidos distintos
+                // e ainda deduplicar reexecuções do mesmo job com o mesmo nonce (Req 17.3, 17.4).
+                var rawComposite = $"{request.Gateway}|{request.ExternalOrderId}|{request.EmailType}|{request.ResendNonce!.Trim()}";
+                var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(rawComposite)))[..32].ToLowerInvariant();
+                dedupAction = $"pwreset-{hash}";
+            }
+            else
+            {
+                var dedupSuffix = string.IsNullOrWhiteSpace(request.ResendNonce)
+                    ? request.EmailType.ToString()
+                    : $"{request.EmailType}-{request.ResendNonce}";
+                dedupAction = CheckoutJobIds.ForEmail(request.Gateway, request.ExternalOrderId, dedupSuffix);
+                if (dedupAction.Length > 50)
+                {
+                    dedupAction = dedupAction[..50];
+                }
             }
 
-            // 1. Dedup de disparo de e-mail (Req 5.3 — máximo 1 disparo por (Gateway, ExternalOrderId, EmailType))
+            // 1. Dedup de disparo de e-mail:
+            // - ResendFirstAccess pula a checagem de dedup.
+            // - PasswordReset com ResendNonce pula a dedup por (Gateway, ExternalOrderId, EmailType) e só deduplica o mesmo nonce.
+            // - Demais tipos mantêm dedup por (Gateway, ExternalOrderId, EmailType).
             if (request.EmailType != CheckoutEmailType.ResendFirstAccess)
             {
                 var alreadySent = await _db.Logs
@@ -95,7 +116,7 @@ namespace SingularSystem.Jobs
                 {
                     _logger.LogInformation(
                         "SendTransactionalEmailJob: e-mail {EmailType} já disparado para ExternalOrderId={OrderId}. Ignorando duplicata.",
-                        request.EmailType, request.ExternalOrderId);
+                        request.EmailType, LogSanitizer.Sanitize(request.ExternalOrderId));
                     return;
                 }
             }

@@ -61,12 +61,18 @@ namespace SingularSystem.Jobs
 
             var deterministicKey = CheckoutJobIds.ForEmail(request.Gateway, request.ExternalOrderId, emailKeySuffix);
 
+            var isNoncedPasswordReset =
+                request.EmailType == CheckoutEmailType.PasswordReset &&
+                !string.IsNullOrWhiteSpace(request.ResendNonce);
+
+            // Para ResendFirstAccess nunca deduplica; para PasswordReset com Nonce_Email, a chave inclui
+            // o nonce, permitindo múltiplos pedidos distintos enquanto deduplica reenvios do mesmo nonce (Req 17.3, 17.4).
             if (request.EmailType != CheckoutEmailType.ResendFirstAccess &&
                 _enqueuedDeterministicIds.TryGetValue(deterministicKey, out var existingJobId))
             {
                 _logger.LogInformation(
-                    "Job de e-mail já enfileirado para chave determinística {EmailKey} (JobId={JobId}).",
-                    deterministicKey, existingJobId);
+                    "Job de e-mail já enfileirado para chave determinística {EmailKey} (JobId={JobId}, NoncedReset={NoncedReset}).",
+                    deterministicKey, existingJobId, isNoncedPasswordReset);
                 return existingJobId;
             }
 
