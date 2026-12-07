@@ -153,6 +153,7 @@ namespace SingularSystem.Jobs
                 switch (checkoutEvent.EventType)
                 {
                     case CheckoutEventType.OrderApproved:
+                    case CheckoutEventType.SubscriptionTrialStarted:
                         provisioningResult = await _provisioningService.ProvisionApprovedOrderInTransactionAsync(
                             checkoutEvent,
                             cancellationToken);
@@ -163,6 +164,7 @@ namespace SingularSystem.Jobs
                     case CheckoutEventType.OrderRefunded:
                     case CheckoutEventType.Chargeback:
                     case CheckoutEventType.SubscriptionCanceled:
+                    case CheckoutEventType.SubscriptionTrialCanceled:
                         transitionResult = await _transitionService.SuspendSubscriptionInTransactionAsync(
                             checkoutEvent,
                             cancellationToken);
@@ -260,7 +262,8 @@ namespace SingularSystem.Jobs
                 message: $"Evento {key.EventType} processado com sucesso.",
                 cancellationToken: cancellationToken);
 
-            if (checkoutEvent.EventType == CheckoutEventType.OrderApproved && provisioningResult is not null)
+            if ((checkoutEvent.EventType == CheckoutEventType.OrderApproved ||
+                 checkoutEvent.EventType == CheckoutEventType.SubscriptionTrialStarted) && provisioningResult is not null)
             {
                 await _provisioningService.ExecutePostCommitActionsAsync(
                     checkoutEvent,
@@ -270,7 +273,8 @@ namespace SingularSystem.Jobs
             }
             else if ((checkoutEvent.EventType == CheckoutEventType.OrderRefunded ||
                       checkoutEvent.EventType == CheckoutEventType.Chargeback ||
-                      checkoutEvent.EventType == CheckoutEventType.SubscriptionCanceled) &&
+                      checkoutEvent.EventType == CheckoutEventType.SubscriptionCanceled ||
+                      checkoutEvent.EventType == CheckoutEventType.SubscriptionTrialCanceled) &&
                      transitionResult is { SubscriptionMatched: true } &&
                      !string.IsNullOrWhiteSpace(transitionResult.RecipientEmail))
             {

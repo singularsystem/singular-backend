@@ -14,6 +14,16 @@ namespace SingularSystem.Integrations.Checkout
         public CheckoutEventType EventType { get; init; } = CheckoutEventType.Unknown;
 
         /// <summary>
+        /// Identificador da assinatura no gateway (estável entre trial e cobranças futuras), quando presente no payload.
+        /// </summary>
+        public string? ExternalSubscriptionId { get; init; }
+
+        /// <summary>
+        /// Fim do período de teste grátis (UTC), quando informado pelo gateway.
+        /// </summary>
+        public DateTime? TrialEndUtc { get; init; }
+
+        /// <summary>
         /// Tipo de evento original informado pelo gateway (útil para auditoria quando Unknown).
         /// </summary>
         public string RawEventType { get; init; } = string.Empty;

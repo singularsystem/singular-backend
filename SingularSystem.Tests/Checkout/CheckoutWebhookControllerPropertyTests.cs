@@ -264,7 +264,6 @@ namespace SingularSystem.Tests.Checkout
             var unknownTypes = new[]
             {
                 "pix_created", "billet_created", "order_rejected",
-                "subscription_trial_started", "subscription_trial_canceled",
                 "cart_abandoned", $"custom_unknown_{seed.Get}"
             };
 
