@@ -12,6 +12,9 @@ namespace SingularSystem.Authorization
                 "api/v1/users/me",
                 "api/v1/users/resend-first-access",
                 "api/v1/users/complete-first-access",
+                "api/v1/users/first-access/resend",
+                "api/v1/users/forgot-password",
+                "api/v1/users/reset-password-with-token",
                 "api/v1/terms/active",
                 "api/v1/terms/active/status",
                 "api/v1/terms/active/accept"

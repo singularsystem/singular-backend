@@ -25,7 +25,8 @@ namespace SingularSystem.Security
 
         private static readonly HashSet<string> SensitiveRedactFieldNames = new(StringComparer.OrdinalIgnoreCase)
         {
-            "cpf", "cnpj", "document", "phone", "mobile", "telefone", "celular", "token", "secret", "password", "senha"
+            "cpf", "cnpj", "document", "phone", "mobile", "telefone", "celular",
+            "token", "firstAccessToken", "resetToken", "secret", "password", "newPassword", "senha"
         };
 
         private static readonly Regex EmailPattern = new(
