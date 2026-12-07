@@ -106,7 +106,22 @@ namespace SingularSystem.Services
                 ? await _planResolver.ResolveAsync(checkoutEvent.Gateway, checkoutEvent.ProductId, cancellationToken)
                 : null;
 
-            var periodMonths = Math.Max(1, mapping?.PeriodMonths ?? 1);
+            // Sem mapeamento (payload sem product_id ou produto não mapeado), preserva o período
+            // anterior da própria assinatura em vez de cair para 1 mês (evita encurtar planos
+            // trimestrais/anuais na renovação).
+            int periodMonths;
+            if (mapping is not null)
+            {
+                periodMonths = Math.Max(1, mapping.PeriodMonths);
+            }
+            else
+            {
+                periodMonths = InferPreviousPeriodMonths(subscription);
+                _logger.LogWarning(
+                    "SubscriptionTransitionService: renovação sem mapeamento de produto (ProductId='{ProductId}'); usando período anterior de {PeriodMonths} mês(es).",
+                    checkoutEvent.ProductId,
+                    periodMonths);
+            }
             var now = DateTime.UtcNow;
 
             // Req 1.3: recalcular EndDate como StartDate + período do plano e transicionar PastDue → Active
@@ -152,6 +167,22 @@ namespace SingularSystem.Services
                 RecipientName: ownerUser?.FullName ?? checkoutEvent.BuyerName,
                 PlanName: subscription.PlanType.ToString(),
                 Reason: "Pagamento de assinatura em atraso.");
+        }
+
+        /// <summary>
+        /// Duração aproximada (em meses, 1..12) do período atual da assinatura. Usada apenas quando
+        /// a renovação não traz produto mapeado. Períodos curtos (ex.: teste grátis de 7 dias) = 1 mês.
+        /// </summary>
+        internal static int InferPreviousPeriodMonths(PlanSubscription subscription)
+        {
+            if (subscription.EndDate is null || subscription.EndDate.Value <= subscription.StartDate)
+            {
+                return 1;
+            }
+
+            var days = (subscription.EndDate.Value - subscription.StartDate).TotalDays;
+            var months = (int)Math.Round(days / 30.4375, MidpointRounding.AwayFromZero);
+            return Math.Clamp(months, 1, 12);
         }
 
         private async Task<(PlanSubscription? Subscription, ApplicationUser? Owner)> LocateSubscriptionAsync(
