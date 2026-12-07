@@ -495,7 +495,7 @@ namespace SingularSystem.Migrations
                             PlanType = 1,
                             ProductId = "kiwify-plan-standard",
                             QuotaDocuments = 5,
-                            Role = "AutonomousProfessional"
+                            Role = "AutonomousProfessional,Teacher"
                         },
                         new
                         {
@@ -506,7 +506,7 @@ namespace SingularSystem.Migrations
                             PlanType = 2,
                             ProductId = "kiwify-plan-golden",
                             QuotaDocuments = 0,
-                            Role = "AutonomousProfessional"
+                            Role = "AutonomousProfessional,Teacher"
                         },
                         new
                         {
@@ -517,7 +517,7 @@ namespace SingularSystem.Migrations
                             PlanType = 3,
                             ProductId = "kiwify-plan-empresa",
                             QuotaDocuments = 0,
-                            Role = "ClinicAdmin"
+                            Role = "SchoolAdmin"
                         });
                 });
 

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.ComponentModel.DataAnnotations;
 using System.ComponentModel.DataAnnotations.Schema;
 using SingularSystem.Domain.Plans.Enums;
@@ -39,7 +40,8 @@ namespace SingularSystem.Models.Entities
         public int? DefaultMaxUsers { get; set; }
 
         /// <summary>
-        /// Role provisionada: "AutonomousProfessional" (Standard/Golden) ou "ClinicAdmin" (Empresa).
+        /// Role(s) provisionada(s), separadas por vírgula quando múltiplas:
+        /// "AutonomousProfessional,Teacher" (Standard/Golden) ou "SchoolAdmin" (Empresa).
         /// </summary>
         [Required]
         [MaxLength(100)]
@@ -49,5 +51,18 @@ namespace SingularSystem.Models.Entities
         /// Duração do período em meses para cálculo de <c>PlanSubscription.EndDate</c> (default: 1 mês).
         /// </summary>
         public int PeriodMonths { get; set; } = 1;
+    }
+
+    public static class CheckoutProductPlanMapExtensions
+    {
+        public static IReadOnlyList<string> GetRoles(this CheckoutProductPlanMap map)
+        {
+            if (map is null || string.IsNullOrWhiteSpace(map.Role))
+            {
+                return Array.Empty<string>();
+            }
+
+            return map.Role.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        }
     }
 }

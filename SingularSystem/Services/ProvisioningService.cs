@@ -25,7 +25,7 @@ namespace SingularSystem.Services
     /// </summary>
     public sealed class ProvisioningService : IProvisioningService
     {
-        private static readonly string[] CheckoutManagedRoles = { "AutonomousProfessional", "ClinicAdmin" };
+        private static readonly string[] CheckoutManagedRoles = { "AutonomousProfessional", "Teacher", "ClinicAdmin", "SchoolAdmin" };
 
         private readonly AppDbContext _db;
         private readonly UserManager<ApplicationUser> _userManager;
@@ -74,8 +74,19 @@ namespace SingularSystem.Services
                     $"Produto '{checkoutEvent.ProductId}' sem mapeamento de plano configurado para o gateway '{checkoutEvent.Gateway}'.");
             }
 
-            // Garante que a role destino exista no ASP.NET Identity
-            await EnsureRoleExistsAsync(mapping.Role);
+            // Garante que todas as roles destino existam no ASP.NET Identity (sem role com vírgula no nome)
+            var targetRoles = mapping.GetRoles();
+            if (targetRoles.Count == 0)
+            {
+                throw new CheckoutNonTransientException(
+                    "INVALID_MAPPING_ROLES",
+                    $"Mapeamento do produto '{checkoutEvent.ProductId}' não possui nenhuma role configurada.");
+            }
+
+            foreach (var role in targetRoles)
+            {
+                await EnsureRoleExistsAsync(role);
+            }
 
             var normalizedEmail = _userManager.NormalizeEmail(email);
             var now = DateTime.UtcNow;
@@ -120,11 +131,14 @@ namespace SingularSystem.Services
                     throw new InvalidOperationException($"Falha ao criar usuário no ASP.NET Identity: {errors}");
                 }
 
-                var addRoleResult = await _userManager.AddToRoleAsync(newUser, mapping.Role);
-                if (!addRoleResult.Succeeded)
+                foreach (var role in targetRoles)
                 {
-                    var errors = string.Join("; ", addRoleResult.Errors.Select(e => e.Code));
-                    throw new InvalidOperationException($"Falha ao atribuir role '{mapping.Role}': {errors}");
+                    var addRoleResult = await _userManager.AddToRoleAsync(newUser, role);
+                    if (!addRoleResult.Succeeded)
+                    {
+                        var errors = string.Join("; ", addRoleResult.Errors.Select(e => e.Code));
+                        throw new InvalidOperationException($"Falha ao atribuir role '{role}': {errors}");
+                    }
                 }
 
                 var subscription = new PlanSubscription
@@ -204,24 +218,27 @@ namespace SingularSystem.Services
                     _db.PlanSubscriptions.Add(existingSubscription);
                 }
 
-                // Atualiza a role quando houver mudança de tipo de plano (ex.: Standard -> Empresa: AutonomousProfessional -> ClinicAdmin)
+                // Atualiza as roles quando houver mudança de tipo de plano de forma idempotente
                 var currentRoles = await _userManager.GetRolesAsync(existingUser);
                 foreach (var managedRole in CheckoutManagedRoles)
                 {
-                    if (!string.Equals(managedRole, mapping.Role, StringComparison.OrdinalIgnoreCase) &&
-                        currentRoles.Contains(managedRole))
+                    if (!targetRoles.Any(r => string.Equals(r, managedRole, StringComparison.OrdinalIgnoreCase)) &&
+                        currentRoles.Any(r => string.Equals(r, managedRole, StringComparison.OrdinalIgnoreCase)))
                     {
                         await _userManager.RemoveFromRoleAsync(existingUser, managedRole);
                     }
                 }
 
-                if (!currentRoles.Contains(mapping.Role))
+                foreach (var targetRole in targetRoles)
                 {
-                    var addRoleResult = await _userManager.AddToRoleAsync(existingUser, mapping.Role);
-                    if (!addRoleResult.Succeeded)
+                    if (!currentRoles.Any(r => string.Equals(r, targetRole, StringComparison.OrdinalIgnoreCase)))
                     {
-                        var errors = string.Join("; ", addRoleResult.Errors.Select(e => e.Code));
-                        throw new InvalidOperationException($"Falha ao atualizar role para '{mapping.Role}': {errors}");
+                        var addRoleResult = await _userManager.AddToRoleAsync(existingUser, targetRole);
+                        if (!addRoleResult.Succeeded)
+                        {
+                            var errors = string.Join("; ", addRoleResult.Errors.Select(e => e.Code));
+                            throw new InvalidOperationException($"Falha ao atualizar role para '{targetRole}': {errors}");
+                        }
                     }
                 }
 
@@ -340,7 +357,8 @@ namespace SingularSystem.Services
                 .OrderByDescending(s => s.CreatedAt)
                 .FirstOrDefaultAsync(cancellationToken);
 
-            // Req 5.5, 5.8: gera novo token sem duplicar usuário, assinatura ou ProcessedCheckoutEvent
+            // Req 4.3, 5.5, 5.8: invalida tokens anteriores antes de emitir o novo token de uso único
+            await _userManager.UpdateSecurityStampAsync(user);
             var freshToken = await _userManager.GeneratePasswordResetTokenAsync(user);
             var orderCorrelation = sub?.ExternalPaymentId ?? $"resend-{user.Id}";
 

@@ -784,7 +784,7 @@ namespace SingularSystem.Models.Entities
                         PlanType = SingularSystem.Domain.Plans.Enums.PlanType.Standard,
                         QuotaDocuments = 5,
                         DefaultMaxUsers = 0,
-                        Role = "AutonomousProfessional",
+                        Role = "AutonomousProfessional,Teacher",
                         PeriodMonths = 1
                     },
                     new CheckoutProductPlanMap
@@ -795,7 +795,7 @@ namespace SingularSystem.Models.Entities
                         PlanType = SingularSystem.Domain.Plans.Enums.PlanType.Golden,
                         QuotaDocuments = 0,
                         DefaultMaxUsers = 0,
-                        Role = "AutonomousProfessional",
+                        Role = "AutonomousProfessional,Teacher",
                         PeriodMonths = 1
                     },
                     new CheckoutProductPlanMap
@@ -806,7 +806,7 @@ namespace SingularSystem.Models.Entities
                         PlanType = SingularSystem.Domain.Plans.Enums.PlanType.Empresa,
                         QuotaDocuments = 0,
                         DefaultMaxUsers = 5,
-                        Role = "ClinicAdmin",
+                        Role = "SchoolAdmin",
                         PeriodMonths = 1
                     }
                 );

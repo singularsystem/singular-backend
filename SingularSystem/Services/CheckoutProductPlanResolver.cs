@@ -182,7 +182,7 @@ namespace SingularSystem.Services
                     PlanType = PlanType.Standard,
                     QuotaDocuments = 5,
                     DefaultMaxUsers = 0,
-                    Role = "AutonomousProfessional",
+                    Role = "AutonomousProfessional,Teacher",
                     PeriodMonths = 1
                 },
                 PlanType.Golden => new CheckoutProductPlanMap
@@ -192,7 +192,7 @@ namespace SingularSystem.Services
                     PlanType = PlanType.Golden,
                     QuotaDocuments = 0,
                     DefaultMaxUsers = 0,
-                    Role = "AutonomousProfessional",
+                    Role = "AutonomousProfessional,Teacher",
                     PeriodMonths = 1
                 },
                 PlanType.Empresa => new CheckoutProductPlanMap
@@ -202,7 +202,7 @@ namespace SingularSystem.Services
                     PlanType = PlanType.Empresa,
                     QuotaDocuments = 0,
                     DefaultMaxUsers = 5,
-                    Role = "ClinicAdmin",
+                    Role = "SchoolAdmin",
                     PeriodMonths = 1
                 },
                 _ => new CheckoutProductPlanMap
@@ -212,7 +212,7 @@ namespace SingularSystem.Services
                     PlanType = planType,
                     QuotaDocuments = 0,
                     DefaultMaxUsers = 0,
-                    Role = "AutonomousProfessional",
+                    Role = "AutonomousProfessional,Teacher",
                     PeriodMonths = 1
                 }
             };
