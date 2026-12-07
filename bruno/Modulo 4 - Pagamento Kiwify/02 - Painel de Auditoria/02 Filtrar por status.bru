@@ -1,0 +1,22 @@
+meta {
+  name: 02 Filtrar por status
+  type: http
+  seq: 2
+}
+
+get {
+  url: {{baseUrl}}/api/v1/admin/checkout/events?status=rejeitado&page=1&pageSize=20
+  body: none
+  auth: inherit
+}
+
+assert {
+  res.status: eq 200
+  res.body.success: eq true
+}
+
+docs {
+  Troque o valor de `status` para testar os filtros: aceito, rejeitado, duplicado, nao-mapeado, processado, falha.
+  Outros filtros disponiveis: gateway, externalOrderId, fromUtc, toUtc (ISO 8601).
+  Filtro sem resultado devolve 200 com lista vazia.
+}

@@ -1,0 +1,21 @@
+meta {
+  name: 03 Filtro invalido (400)
+  type: http
+  seq: 3
+}
+
+get {
+  url: {{baseUrl}}/api/v1/admin/checkout/events?pageSize=500
+  body: none
+  auth: inherit
+}
+
+assert {
+  res.status: eq 400
+  res.body.success: eq false
+}
+
+docs {
+  pageSize acima do maximo (50). Esperado: 400 indicando `pageSize` em data.invalidParameter.
+  Tambem retornam 400: page menor que 1, fromUtc posterior a toUtc e status desconhecido.
+}

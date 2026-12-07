@@ -386,6 +386,141 @@ namespace SingularSystem.Migrations
                     b.UseTptMappingStrategy();
                 });
 
+            modelBuilder.Entity("SingularSystem.Models.Entities.CheckoutAuditEvent", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<byte[]>("EncryptedPayload")
+                        .IsRequired()
+                        .HasColumnType("varbinary(max)");
+
+                    b.Property<string>("EventType")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
+
+                    b.Property<string>("ExternalOrderId")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("nvarchar(255)");
+
+                    b.Property<string>("FailureReason")
+                        .HasMaxLength(2000)
+                        .HasColumnType("nvarchar(2000)");
+
+                    b.Property<string>("Gateway")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
+
+                    b.Property<string>("HangfireJobId")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<DateTime?>("ProcessedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<DateTime>("ReceivedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("Result")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
+
+                    b.Property<string>("SourceIp")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ReceivedAtUtc");
+
+                    b.HasIndex("ExternalOrderId", "ReceivedAtUtc");
+
+                    b.ToTable("CheckoutAuditEvents", (string)null);
+                });
+
+            modelBuilder.Entity("SingularSystem.Models.Entities.CheckoutProductPlanMap", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int?>("DefaultMaxUsers")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Gateway")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
+
+                    b.Property<int>("PeriodMonths")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int")
+                        .HasDefaultValue(1);
+
+                    b.Property<int>("PlanType")
+                        .HasColumnType("int");
+
+                    b.Property<string>("ProductId")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("nvarchar(255)");
+
+                    b.Property<int>("QuotaDocuments")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Role")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Gateway", "ProductId")
+                        .IsUnique();
+
+                    b.ToTable("CheckoutProductPlanMap", (string)null);
+
+                    b.HasData(
+                        new
+                        {
+                            Id = new Guid("c4000001-0000-4000-8000-000000000001"),
+                            DefaultMaxUsers = 0,
+                            Gateway = "Kiwify",
+                            PeriodMonths = 1,
+                            PlanType = 1,
+                            ProductId = "kiwify-plan-standard",
+                            QuotaDocuments = 5,
+                            Role = "AutonomousProfessional,Teacher"
+                        },
+                        new
+                        {
+                            Id = new Guid("c4000001-0000-4000-8000-000000000002"),
+                            DefaultMaxUsers = 0,
+                            Gateway = "Kiwify",
+                            PeriodMonths = 1,
+                            PlanType = 2,
+                            ProductId = "kiwify-plan-golden",
+                            QuotaDocuments = 0,
+                            Role = "AutonomousProfessional,Teacher"
+                        },
+                        new
+                        {
+                            Id = new Guid("c4000001-0000-4000-8000-000000000003"),
+                            DefaultMaxUsers = 5,
+                            Gateway = "Kiwify",
+                            PeriodMonths = 1,
+                            PlanType = 3,
+                            ProductId = "kiwify-plan-empresa",
+                            QuotaDocuments = 0,
+                            Role = "SchoolAdmin"
+                        });
+                });
+
             modelBuilder.Entity("SingularSystem.Models.Entities.DocumentValidation", b =>
                 {
                     b.Property<Guid>("Id")
@@ -877,6 +1012,50 @@ namespace SingularSystem.Migrations
                     b.HasIndex("PortageGuideID");
 
                     b.ToTable("PortageGuideResponses");
+                });
+
+            modelBuilder.Entity("SingularSystem.Models.Entities.ProcessedCheckoutEvent", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("EventType")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
+
+                    b.Property<string>("ExternalOrderId")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("nvarchar(255)");
+
+                    b.Property<string>("Gateway")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
+
+                    b.Property<string>("HangfireJobId")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<DateTime>("ProcessedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("ProvisionedUserId")
+                        .HasMaxLength(450)
+                        .HasColumnType("nvarchar(450)");
+
+                    b.Property<string>("TenantId")
+                        .HasMaxLength(450)
+                        .HasColumnType("nvarchar(450)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Gateway", "ExternalOrderId", "EventType")
+                        .IsUnique();
+
+                    b.ToTable("ProcessedCheckoutEvents", (string)null);
                 });
 
             modelBuilder.Entity("SingularSystem.Models.Entities.PsychopedagogueQuestionnaire_Recommendation", b =>

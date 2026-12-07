@@ -1,0 +1,37 @@
+meta {
+  name: 02 Concluir primeiro acesso (definir senha)
+  type: http
+  seq: 2
+}
+
+post {
+  url: {{baseUrl}}/api/v1/users/complete-first-access
+  body: json
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+}
+
+body:json {
+  {
+    "email": "{{buyerEmail}}",
+    "token": "COLE_AQUI_O_TOKEN_DO_LINK_DO_E-MAIL",
+    "newPassword": "Singular@2026"
+  }
+}
+
+assert {
+  res.status: eq 200
+  res.body.success: eq true
+}
+
+docs {
+  O token vem do link do e-mail: /primeiro-acesso?token=<token>&email=<email>.
+  Copie o valor de `token` (ja decodificado da URL) para o corpo.
+
+  Esperado: 200, MustChangePassword = false, token invalidado.
+  Rodar de novo com o mesmo token deve retornar 400 com data.canResend = true (uso unico).
+  Depois, faca login com o comprador para confirmar que o plano ja esta ativo.
+}

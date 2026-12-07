@@ -1,0 +1,24 @@
+meta {
+  name: 04 Cadeia de correlacao do pedido
+  type: http
+  seq: 4
+}
+
+get {
+  url: {{baseUrl}}/api/v1/admin/checkout/events/{{orderId}}/chain
+  body: none
+  auth: inherit
+}
+
+assert {
+  res.status: eq 200
+  res.body.success: eq true
+}
+
+docs {
+  Usa o `orderId` do ultimo request de webhook. Para outro pedido, troque a variavel por `auditOrderId`.
+
+  Retorna em uma resposta a cadeia: evento recebido, registro de idempotencia, job de provisionamento,
+  usuario/assinatura criados ou atualizados e e-mail disparado, em ordem crescente de tempo.
+  Itens que ainda nao existem aparecem com indicacao explicita de ausencia (por exemplo, antes do job rodar).
+}

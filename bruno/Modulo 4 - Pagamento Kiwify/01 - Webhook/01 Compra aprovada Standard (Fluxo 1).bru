@@ -1,0 +1,62 @@
+meta {
+  name: 01 Compra aprovada Standard (Fluxo 1)
+  type: http
+  seq: 1
+}
+
+post {
+  url: {{baseUrl}}/api/v1/integrations/checkout/webhook?signature={{signature}}
+  body: text
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+}
+
+body:text {
+  {{rawBody}}
+}
+
+script:pre-request {
+  const CryptoJS = require("crypto-js");
+
+  // Novo pedido a cada execucao. Os requests seguintes reutilizam estas variaveis.
+  const orderId = "bru-" + Date.now();
+  bru.setVar("orderId", orderId);
+
+  const body = JSON.stringify({
+    order_id: orderId,
+    webhook_event_type: "order_approved",
+    order_status: "paid",
+    Customer: { email: bru.getEnvVar("buyerEmail"), full_name: "Comprador de Teste" },
+    product_id: bru.getEnvVar("productStandard")
+  });
+
+  const signature = CryptoJS.HmacSHA1(body, bru.getEnvVar("webhookToken")).toString(CryptoJS.enc.Hex);
+
+  bru.setVar("rawBody", body);
+  bru.setVar("signature", signature);
+  bru.setVar("lastSignedBody", body);
+  bru.setVar("lastSignature", signature);
+}
+
+assert {
+  res.status: eq 200
+  res.body.success: eq true
+  res.responseTime: lt 800
+}
+
+docs {
+  Fluxo 1: compra de um cliente SEM conta, produto Standard.
+  Esperado: 200 em menos de 800 ms (fast-ack).
+
+  Depois de 5 a 10 s, confira:
+  - Usuario criado com o e-mail {{buyerEmail}} e roles AutonomousProfessional + Teacher.
+  - PlanSubscription Active, PlanType Standard (1), QuotaDocuments 5, ExternalPaymentId = orderId.
+  - 1 linha em ProcessedCheckoutEvents.
+  - E-mail de boas-vindas enviado (link /primeiro-acesso?token=...&email=...).
+  Use `02 - Painel de Auditoria` para ver a cadeia sem abrir o banco.
+
+  Se o e-mail ja existir de um teste anterior, vira Fluxo 2. Troque `buyerEmail` no ambiente para repetir o Fluxo 1.
+}

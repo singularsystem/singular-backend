@@ -84,6 +84,11 @@ namespace SingularSystem.Models.Entities
         public DbSet<PlanSubscription> PlanSubscriptions { get; set; }
         public DbSet<TenantProfessionalConfig> TenantProfessionalConfigs { get; set; }
 
+        // Módulo 4 — Checkout, Webhooks & Provisionamento (isolados de ProcessedWebhookEvent)
+        public DbSet<ProcessedCheckoutEvent> ProcessedCheckoutEvents { get; set; }
+        public DbSet<CheckoutAuditEvent> CheckoutAuditEvents { get; set; }
+        public DbSet<CheckoutProductPlanMap> CheckoutProductPlanMaps { get; set; }
+
         private static void ApplySoftDeleteQueryFilter<TEntity>(ModelBuilder modelBuilder)
         where TEntity : class, ISoftDelete
         {
@@ -94,13 +99,27 @@ namespace SingularSystem.Models.Entities
         public override int SaveChanges()
         {
             HandleSoftDelete();
+            EnforceCheckoutAuditImmutability();
             return base.SaveChanges();
         }
 
         public override Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)
         {
             HandleSoftDelete();
+            EnforceCheckoutAuditImmutability();
             return base.SaveChangesAsync(cancellationToken);
+        }
+
+        private void EnforceCheckoutAuditImmutability()
+        {
+            var mutated = ChangeTracker.Entries<CheckoutAuditEvent>()
+                .Any(e => e.State == EntityState.Modified || e.State == EntityState.Deleted);
+
+            if (mutated)
+            {
+                throw new InvalidOperationException(
+                    "CheckoutAuditEvent é imutável (insert-only): atualizações e exclusões não são suportadas.");
+            }
         }
 
         private void HandleSoftDelete()
@@ -706,6 +725,93 @@ namespace SingularSystem.Models.Entities
                 entity.Property(e => e.SocialWorkEnabled).HasDefaultValue(false);
                 entity.Property(e => e.UpdatedBy).HasMaxLength(450);
             });
+
+            #region MODULE 4 — CHECKOUT, WEBHOOKS & PROVISIONING
+            modelBuilder.Entity<ProcessedCheckoutEvent>(entity =>
+            {
+                entity.ToTable("ProcessedCheckoutEvents");
+                entity.HasKey(e => e.Id);
+                entity.Property(e => e.Gateway).IsRequired().HasMaxLength(50);
+                entity.Property(e => e.ExternalOrderId).IsRequired().HasMaxLength(255);
+                entity.Property(e => e.EventType).IsRequired().HasMaxLength(50);
+                entity.Property(e => e.HangfireJobId).HasMaxLength(100);
+                entity.Property(e => e.TenantId).HasMaxLength(450);
+                entity.Property(e => e.ProvisionedUserId).HasMaxLength(450);
+
+                // Idempotência atômica no nível do banco (Req 3.1, 3.3, 3.6, 3.7).
+                entity.HasIndex(e => new { e.Gateway, e.ExternalOrderId, e.EventType })
+                      .IsUnique();
+            });
+
+            modelBuilder.Entity<CheckoutAuditEvent>(entity =>
+            {
+                entity.ToTable("CheckoutAuditEvents");
+                entity.HasKey(e => e.Id);
+                entity.Property(e => e.ReceivedAtUtc).IsRequired();
+                entity.Property(e => e.Gateway).IsRequired().HasMaxLength(50);
+                entity.Property(e => e.ExternalOrderId).IsRequired().HasMaxLength(255);
+                entity.Property(e => e.EventType).IsRequired().HasMaxLength(50);
+                entity.Property(e => e.SourceIp).HasMaxLength(64);
+                entity.Property(e => e.Result).IsRequired().HasMaxLength(20);
+                entity.Property(e => e.EncryptedPayload).IsRequired();
+                entity.Property(e => e.HangfireJobId).HasMaxLength(100);
+                entity.Property(e => e.FailureReason).HasMaxLength(2000);
+
+                entity.HasIndex(e => new { e.ExternalOrderId, e.ReceivedAtUtc });
+                entity.HasIndex(e => e.ReceivedAtUtc);
+            });
+
+            modelBuilder.Entity<CheckoutProductPlanMap>(entity =>
+            {
+                entity.ToTable("CheckoutProductPlanMap");
+                entity.HasKey(e => e.Id);
+                entity.Property(e => e.Gateway).IsRequired().HasMaxLength(50);
+                entity.Property(e => e.ProductId).IsRequired().HasMaxLength(255);
+                entity.Property(e => e.PlanType).HasConversion<int>();
+                entity.Property(e => e.Role).IsRequired().HasMaxLength(100);
+                entity.Property(e => e.PeriodMonths).HasDefaultValue(1);
+
+                entity.HasIndex(e => new { e.Gateway, e.ProductId })
+                      .IsUnique();
+
+                // Seed default dos 3 planos comerciais da Singular System (Req 4.9, 4.10).
+                entity.HasData(
+                    new CheckoutProductPlanMap
+                    {
+                        Id = Guid.Parse("c4000001-0000-4000-8000-000000000001"),
+                        Gateway = "Kiwify",
+                        ProductId = "kiwify-plan-standard",
+                        PlanType = SingularSystem.Domain.Plans.Enums.PlanType.Standard,
+                        QuotaDocuments = 5,
+                        DefaultMaxUsers = 0,
+                        Role = "AutonomousProfessional,Teacher",
+                        PeriodMonths = 1
+                    },
+                    new CheckoutProductPlanMap
+                    {
+                        Id = Guid.Parse("c4000001-0000-4000-8000-000000000002"),
+                        Gateway = "Kiwify",
+                        ProductId = "kiwify-plan-golden",
+                        PlanType = SingularSystem.Domain.Plans.Enums.PlanType.Golden,
+                        QuotaDocuments = 0,
+                        DefaultMaxUsers = 0,
+                        Role = "AutonomousProfessional,Teacher",
+                        PeriodMonths = 1
+                    },
+                    new CheckoutProductPlanMap
+                    {
+                        Id = Guid.Parse("c4000001-0000-4000-8000-000000000003"),
+                        Gateway = "Kiwify",
+                        ProductId = "kiwify-plan-empresa",
+                        PlanType = SingularSystem.Domain.Plans.Enums.PlanType.Empresa,
+                        QuotaDocuments = 0,
+                        DefaultMaxUsers = 5,
+                        Role = "SchoolAdmin",
+                        PeriodMonths = 1
+                    }
+                );
+            });
+            #endregion
         }
     }
 }

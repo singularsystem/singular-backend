@@ -1,0 +1,53 @@
+meta {
+  name: 05 Recompra apos suspensao (reativacao)
+  type: http
+  seq: 5
+}
+
+post {
+  url: {{baseUrl}}/api/v1/integrations/checkout/webhook?signature={{signature}}
+  body: text
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+}
+
+body:text {
+  {{rawBody}}
+}
+
+script:pre-request {
+  const CryptoJS = require("crypto-js");
+
+  const orderId = "bru-re-" + Date.now();
+  bru.setVar("orderId", orderId);
+
+  const body = JSON.stringify({
+    order_id: orderId,
+    webhook_event_type: "order_approved",
+    order_status: "paid",
+    Customer: { email: bru.getEnvVar("buyerEmail"), full_name: "Comprador de Teste" },
+    product_id: bru.getEnvVar("productStandard")
+  });
+
+  const signature = CryptoJS.HmacSHA1(body, bru.getEnvVar("webhookToken")).toString(CryptoJS.enc.Hex);
+
+  bru.setVar("rawBody", body);
+  bru.setVar("signature", signature);
+}
+
+assert {
+  res.status: eq 200
+  res.body.success: eq true
+}
+
+docs {
+  Cliente com assinatura Suspended compra de novo (Fluxo 2). Rode depois do request 04.
+
+  Esperado apos o job:
+  - A MESMA PlanSubscription volta para Active (sem nova assinatura, sem novo tenant, sem novo usuario).
+  - Plano e cotas conforme o produto comprado.
+  - E-mail de reativacao enviado.
+}
