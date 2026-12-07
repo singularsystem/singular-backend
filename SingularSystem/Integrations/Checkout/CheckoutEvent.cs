@@ -39,6 +39,17 @@ namespace SingularSystem.Integrations.Checkout
         public int? MaxUsers { get; init; }
 
         /// <summary>
+        /// Período do plano da assinatura em meses (1, 2, 3, 6 ou 12), convertido de <c>Subscription.plan.frequency</c>.
+        /// Nulo quando ausente, semanal ou desconhecido (cai no período do mapeamento do produto).
+        /// </summary>
+        public int? PlanPeriodMonths { get; init; }
+
+        /// <summary>
+        /// Valor original de <c>Subscription.plan.frequency</c> (apenas para log/auditoria).
+        /// </summary>
+        public string? PlanFrequency { get; init; }
+
+        /// <summary>
         /// Corpo JSON bruto mantido exclusivamente em memória durante a execução (nunca serializado em respostas/logs).
         /// </summary>
         [JsonIgnore]
