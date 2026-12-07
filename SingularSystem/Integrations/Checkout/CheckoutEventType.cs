@@ -12,7 +12,9 @@ namespace SingularSystem.Integrations.Checkout
         Chargeback = 3,
         SubscriptionCanceled = 4,
         SubscriptionRenewed = 5,
-        SubscriptionLate = 6
+        SubscriptionLate = 6,
+        SubscriptionTrialStarted = 7,
+        SubscriptionTrialCanceled = 8
     }
 
     public static class CheckoutEventTypeExtensions
@@ -25,6 +27,8 @@ namespace SingularSystem.Integrations.Checkout
             CheckoutEventType.SubscriptionCanceled => "subscription_canceled",
             CheckoutEventType.SubscriptionRenewed => "subscription_renewed",
             CheckoutEventType.SubscriptionLate => "subscription_late",
+            CheckoutEventType.SubscriptionTrialStarted => "subscription_trial_started",
+            CheckoutEventType.SubscriptionTrialCanceled => "subscription_trial_canceled",
             _ => "unknown"
         };
 
@@ -41,6 +45,8 @@ namespace SingularSystem.Integrations.Checkout
                 "subscription_canceled" => CheckoutEventType.SubscriptionCanceled,
                 "subscription_renewed" => CheckoutEventType.SubscriptionRenewed,
                 "subscription_late" => CheckoutEventType.SubscriptionLate,
+                "subscription_trial_started" => CheckoutEventType.SubscriptionTrialStarted,
+                "subscription_trial_canceled" => CheckoutEventType.SubscriptionTrialCanceled,
                 _ => CheckoutEventType.Unknown
             };
         }

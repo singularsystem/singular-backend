@@ -141,6 +141,11 @@ namespace SingularSystem.Integrations.Checkout
                 ?? GetNestedString(root, "Subscription", "id")
                 ?? string.Empty;
 
+            var subscriptionId = GetStringCaseInsensitive(root, "subscription_id")
+                ?? GetNestedString(root, "Subscription", "id");
+            var trialEndUtc = ParseUtc(GetNestedString(root, "Subscription", "trial_end")
+                ?? GetStringCaseInsensitive(root, "trial_end"));
+
             var orderStatus = GetStringCaseInsensitive(root, "order_status");
 
             var buyerEmail = GetNestedString(root, "Customer", "email")
@@ -165,6 +170,8 @@ namespace SingularSystem.Integrations.Checkout
             {
                 Gateway = GatewayName,
                 ExternalOrderId = orderId.Trim(),
+                ExternalSubscriptionId = string.IsNullOrWhiteSpace(subscriptionId) ? null : subscriptionId.Trim(),
+                TrialEndUtc = trialEndUtc,
                 EventType = eventType,
                 RawEventType = rawEventType.Trim(),
                 OrderStatus = orderStatus?.Trim(),
@@ -206,8 +213,24 @@ namespace SingularSystem.Integrations.Checkout
                 "subscription_canceled" => CheckoutEventType.SubscriptionCanceled,
                 "subscription_renewed" => CheckoutEventType.SubscriptionRenewed,
                 "subscription_late" => CheckoutEventType.SubscriptionLate,
+                "subscription_trial_started" => CheckoutEventType.SubscriptionTrialStarted,
+                "subscription_trial_canceled" => CheckoutEventType.SubscriptionTrialCanceled,
                 _ => CheckoutEventType.Unknown
             };
+        }
+
+        private static DateTime? ParseUtc(string? value)
+        {
+            if (string.IsNullOrWhiteSpace(value))
+                return null;
+
+            return DateTimeOffset.TryParse(
+                value.Trim(),
+                CultureInfo.InvariantCulture,
+                DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
+                out var parsed)
+                ? parsed.UtcDateTime
+                : null;
         }
 
         private static int? ExtractMaxUsers(JsonElement root)

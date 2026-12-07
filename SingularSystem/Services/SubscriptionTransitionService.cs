@@ -73,6 +73,7 @@ namespace SingularSystem.Services
                 CheckoutEventType.OrderRefunded => "Estorno de pagamento confirmado pelo gateway.",
                 CheckoutEventType.Chargeback => "Contestação de cobrança (chargeback) registrada pelo gateway.",
                 CheckoutEventType.SubscriptionCanceled => "Cancelamento de assinatura confirmado pelo gateway.",
+                CheckoutEventType.SubscriptionTrialCanceled => "Cancelamento do teste grátis confirmado pelo gateway.",
                 _ => "Assinatura suspensa por evento financeiro."
             };
 
@@ -163,6 +164,16 @@ namespace SingularSystem.Services
             {
                 subscription = await _db.PlanSubscriptions
                     .Where(s => s.ExternalPaymentId == checkoutEvent.ExternalOrderId)
+                    .OrderByDescending(s => s.CreatedAt)
+                    .FirstOrDefaultAsync(cancellationToken);
+            }
+
+            // Teste grátis: a assinatura criada no trial guarda o subscription_id em ExternalPaymentId;
+            // cobranças futuras chegam com order_id novo mas o mesmo subscription_id.
+            if (subscription is null && !string.IsNullOrWhiteSpace(checkoutEvent.ExternalSubscriptionId))
+            {
+                subscription = await _db.PlanSubscriptions
+                    .Where(s => s.ExternalPaymentId == checkoutEvent.ExternalSubscriptionId)
                     .OrderByDescending(s => s.CreatedAt)
                     .FirstOrDefaultAsync(cancellationToken);
             }
