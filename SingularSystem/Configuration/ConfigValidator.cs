@@ -88,6 +88,9 @@ namespace SingularSystem.Configuration
             // 9. Validação Pública (Req 12.6, 12.7, 12.8, 12.9)
             ValidateAbsoluteUrl(configuration, "PublicValidation:BaseUrl", result);
 
+            // 10. Checkout / Webhook Kiwify (Módulo 4 — Req 2.5, 2.6)
+            CheckoutStartupValidator.AppendErrors(configuration, result);
+
             return result;
         }
 

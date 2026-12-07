@@ -1,0 +1,21 @@
+meta {
+  name: 05 Payload mascarado
+  type: http
+  seq: 5
+}
+
+get {
+  url: {{baseUrl}}/api/v1/admin/checkout/events/{{auditEventId}}/payload
+  body: none
+  auth: inherit
+}
+
+assert {
+  res.status: eq 200
+  res.body.success: eq true
+}
+
+docs {
+  Payload bruto descriptografado, com PII mascarada (e-mail como `ab***@dominio`). A consulta fica registrada em auditoria.
+  Rode antes `01 Listar eventos` para preencher `auditEventId`.
+}

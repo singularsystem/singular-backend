@@ -1,0 +1,31 @@
+meta {
+  name: 01 Listar eventos
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{baseUrl}}/api/v1/admin/checkout/events?page=1&pageSize=50
+  body: none
+  auth: inherit
+}
+
+script:post-response {
+  const items = res.body && res.body.data && res.body.data.items;
+  if (items && items.length > 0) {
+    bru.setVar("auditEventId", items[0].id);
+    bru.setVar("auditOrderId", items[0].externalOrderId);
+  }
+}
+
+assert {
+  res.status: eq 200
+  res.body.success: eq true
+  res.body.data.items: isDefined
+}
+
+docs {
+  Lista paginada (padrao 50, ordem decrescente por data). Guarda o primeiro evento em `auditEventId`
+  e `auditOrderId`, usados pelos requests seguintes.
+  Campos de cada item: gateway, externalOrderId, eventType, receivedAtUtc, sourceIp, result, processingStatus, hangfireJobId.
+}

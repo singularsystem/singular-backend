@@ -1,0 +1,58 @@
+meta {
+  name: 03 Upgrade para Golden (Fluxo 2)
+  type: http
+  seq: 3
+}
+
+post {
+  url: {{baseUrl}}/api/v1/integrations/checkout/webhook?signature={{signature}}
+  body: text
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+}
+
+body:text {
+  {{rawBody}}
+}
+
+script:pre-request {
+  const CryptoJS = require("crypto-js");
+
+  // Novo order_id, MESMO e-mail do request 01 -> usuario ja existe -> Fluxo 2.
+  const orderId = "bru-upg-" + Date.now();
+  bru.setVar("orderId", orderId);
+
+  const body = JSON.stringify({
+    order_id: orderId,
+    webhook_event_type: "order_approved",
+    order_status: "paid",
+    Customer: { email: bru.getEnvVar("buyerEmail"), full_name: "Comprador de Teste" },
+    product_id: bru.getEnvVar("productGolden")
+  });
+
+  const signature = CryptoJS.HmacSHA1(body, bru.getEnvVar("webhookToken")).toString(CryptoJS.enc.Hex);
+
+  bru.setVar("rawBody", body);
+  bru.setVar("signature", signature);
+}
+
+assert {
+  res.status: eq 200
+  res.body.success: eq true
+  res.responseTime: lt 800
+}
+
+docs {
+  Fluxo 2: cliente que ja tem conta compra o plano Golden.
+  Rode depois do request 01 (mesmo buyerEmail).
+
+  Esperado apos o job:
+  - Nenhum usuario novo e nenhuma assinatura nova.
+  - PlanSubscription existente passa para PlanType Golden (2), QuotaDocuments 0 (ilimitado).
+  - ExternalPaymentId atualizado para o novo orderId.
+  - Roles convergem para AutonomousProfessional + Teacher.
+  - E-mail de confirmacao de upgrade enviado.
+}

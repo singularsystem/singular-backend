@@ -1,0 +1,21 @@
+meta {
+  name: 06 Payload com PII revelada
+  type: http
+  seq: 6
+}
+
+get {
+  url: {{baseUrl}}/api/v1/admin/checkout/events/{{auditEventId}}/payload?reveal=true
+  body: none
+  auth: inherit
+}
+
+assert {
+  res.status: eq 200
+  res.body.success: eq true
+}
+
+docs {
+  Mesmo payload com `reveal=true`: devolve o valor original. A revelacao e registrada em log de auditoria imutavel.
+  Use com cuidado em producao.
+}

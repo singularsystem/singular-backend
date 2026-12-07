@@ -1,0 +1,352 @@
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+using Hangfire;
+using Microsoft.Data.SqlClient;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+using SingularSystem.Configuration;
+using SingularSystem.Integrations.Checkout;
+using SingularSystem.Models.Entities;
+using SingularSystem.Security;
+using SingularSystem.Services;
+
+namespace SingularSystem.Jobs
+{
+    /// <summary>
+    /// Job Hangfire de Fase 2 (fila <c>"checkout"</c>, Task 6.1–6.2):
+    /// Executa em UMA transação atômica: <c>INSERT ProcessedCheckoutEvent</c> + efeito de negócio completo
+    /// (provisionamento Fluxo 1/2, suspensão ou renovação).
+    /// Violação UNIQUE (SQL Server 2601/2627 ou SQLite 19/2067) → reconhece já-processado e sai sem duplicar (Req 3.7, 4.8).
+    /// Falha não-transitória → rollback + falha terminante + alerta interno ≤ 60s, ZERO retry (Req 9.3, 9.5).
+    /// Falha transitória → rollback + relança exceção para retry Hangfire (default 3 × 60s — Req 1.9, 9.2).
+    /// </summary>
+    [Queue(CheckoutJobIds.CheckoutQueue)]
+    [AutomaticRetry(Attempts = 3, DelaysInSeconds = new[] { 60, 60, 60 })]
+    public sealed class ProcessCheckoutEventJob : IProcessCheckoutEventJob
+    {
+        private readonly AppDbContext _db;
+        private readonly ICheckoutGatewayAdapter _adapter;
+        private readonly ICheckoutAuditTrailService _auditTrail;
+        private readonly IProvisioningService _provisioningService;
+        private readonly ISubscriptionTransitionService _transitionService;
+        private readonly ICheckoutJobScheduler _jobScheduler;
+        private readonly CheckoutOptions _options;
+        private readonly ILogger<ProcessCheckoutEventJob> _logger;
+
+        /// <summary>
+        /// Hook de teste opcional para injeção de falha controlada dentro da transação antes do commit (Property 6, 12).
+        /// </summary>
+        internal Func<CheckoutEvent, Task>? BeforeCommitTestHook { get; set; }
+
+        public ProcessCheckoutEventJob(
+            AppDbContext db,
+            ICheckoutGatewayAdapter adapter,
+            ICheckoutAuditTrailService auditTrail,
+            IProvisioningService provisioningService,
+            ISubscriptionTransitionService transitionService,
+            ICheckoutJobScheduler jobScheduler,
+            IOptions<CheckoutOptions> options,
+            ILogger<ProcessCheckoutEventJob> logger)
+        {
+            _db = db ?? throw new ArgumentNullException(nameof(db));
+            _adapter = adapter ?? throw new ArgumentNullException(nameof(adapter));
+            _auditTrail = auditTrail ?? throw new ArgumentNullException(nameof(auditTrail));
+            _provisioningService = provisioningService ?? throw new ArgumentNullException(nameof(provisioningService));
+            _transitionService = transitionService ?? throw new ArgumentNullException(nameof(transitionService));
+            _jobScheduler = jobScheduler ?? throw new ArgumentNullException(nameof(jobScheduler));
+            _options = options?.Value ?? new CheckoutOptions();
+            _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        }
+
+        public Task ExecuteAsync(Guid auditEventId, string deterministicJobId, CancellationToken cancellationToken = default)
+            => ExecuteWithAttemptTrackingAsync(auditEventId, deterministicJobId, currentAttempt: 1, maxAttempts: Math.Max(1, _options.Retry?.Attempts ?? 3), cancellationToken);
+
+        public async Task ExecuteWithAttemptTrackingAsync(
+            Guid auditEventId,
+            string deterministicJobId,
+            int currentAttempt,
+            int maxAttempts,
+            CancellationToken cancellationToken = default)
+        {
+            var auditEvent = await _db.CheckoutAuditEvents
+                .AsNoTracking()
+                .FirstOrDefaultAsync(e => e.Id == auditEventId, cancellationToken);
+
+            if (auditEvent is null)
+            {
+                _logger.LogWarning("ProcessCheckoutEventJob: AuditEventId={AuditEventId} não encontrado.", auditEventId);
+                return;
+            }
+
+            byte[] rawBody;
+            CheckoutEvent checkoutEvent;
+            try
+            {
+                rawBody = _auditTrail.DecryptPayloadForInternalProcessing(auditEvent);
+                checkoutEvent = _adapter.Parse(rawBody);
+            }
+            catch (Exception ex)
+            {
+                var sanitized = CheckoutPiiMasker.SanitizeForLog(ex.Message);
+                await RecordTerminalFailureAndAlertAsync(auditEvent.ExternalOrderId, auditEvent.Id, deterministicJobId, sanitized, currentAttempt, cancellationToken);
+                return;
+            }
+
+            if (checkoutEvent.EventType == CheckoutEventType.Unknown)
+            {
+                await _auditTrail.RecordDiagnosticAsync(
+                    category: CheckoutAuditTrailService.CategoryJobExecution,
+                    externalOrderId: auditEvent.ExternalOrderId,
+                    auditEventId: auditEvent.Id,
+                    action: deterministicJobId,
+                    status: "ignored_unknown",
+                    message: "Evento desconhecido ignorado sem efeito de negócio.",
+                    cancellationToken: cancellationToken);
+                return;
+            }
+
+            var key = _adapter.ExtractIdempotencyKey(checkoutEvent);
+
+            // Pré-checagem de idempotência para providers sem enforcement de UNIQUE (ex.: EF InMemory em testes),
+            // mantendo o banco relacional (SQL Server / SQLite) como juiz definitivo de concorrência via UNIQUE.
+            var alreadyExists = await _db.ProcessedCheckoutEvents
+                .AsNoTracking()
+                .AnyAsync(
+                    e => e.Gateway == key.Gateway
+                      && e.ExternalOrderId == key.ExternalOrderId
+                      && e.EventType == key.EventType,
+                    cancellationToken);
+
+            if (alreadyExists)
+            {
+                _logger.LogInformation(
+                    "ProcessCheckoutEventJob: evento já processado ({Gateway}/{OrderId}/{EventType}). Saindo de forma idempotente.",
+                    key.Gateway, key.ExternalOrderId, key.EventType);
+                return;
+            }
+
+            var supportsTransactions = _db.Database.IsRelational();
+            IDbContextTransaction? transaction = supportsTransactions
+                ? await _db.Database.BeginTransactionAsync(cancellationToken)
+                : null;
+
+            ProvisioningTransactionResult? provisioningResult = null;
+            SubscriptionTransitionResult? transitionResult = null;
+
+            try
+            {
+                var processedRow = new ProcessedCheckoutEvent
+                {
+                    Id = Guid.NewGuid(),
+                    Gateway = key.Gateway,
+                    ExternalOrderId = key.ExternalOrderId,
+                    EventType = key.EventType,
+                    ProcessedAtUtc = DateTime.UtcNow,
+                    HangfireJobId = deterministicJobId
+                };
+
+                _db.ProcessedCheckoutEvents.Add(processedRow);
+
+                switch (checkoutEvent.EventType)
+                {
+                    case CheckoutEventType.OrderApproved:
+                        provisioningResult = await _provisioningService.ProvisionApprovedOrderInTransactionAsync(
+                            checkoutEvent,
+                            cancellationToken);
+                        processedRow.TenantId = provisioningResult.TenantId;
+                        processedRow.ProvisionedUserId = provisioningResult.UserId;
+                        break;
+
+                    case CheckoutEventType.OrderRefunded:
+                    case CheckoutEventType.Chargeback:
+                    case CheckoutEventType.SubscriptionCanceled:
+                        transitionResult = await _transitionService.SuspendSubscriptionInTransactionAsync(
+                            checkoutEvent,
+                            cancellationToken);
+                        processedRow.TenantId = transitionResult.TenantId;
+                        break;
+
+                    case CheckoutEventType.SubscriptionRenewed:
+                        transitionResult = await _transitionService.RenewSubscriptionInTransactionAsync(
+                            checkoutEvent,
+                            cancellationToken);
+                        processedRow.TenantId = transitionResult.TenantId;
+                        break;
+
+                    case CheckoutEventType.SubscriptionLate:
+                        transitionResult = await _transitionService.MarkPastDueInTransactionAsync(
+                            checkoutEvent,
+                            cancellationToken);
+                        processedRow.TenantId = transitionResult.TenantId;
+                        break;
+                }
+
+                if (BeforeCommitTestHook is not null)
+                {
+                    await BeforeCommitTestHook(checkoutEvent);
+                }
+
+                await _db.SaveChangesAsync(cancellationToken);
+
+                if (transaction is not null)
+                {
+                    await transaction.CommitAsync(cancellationToken);
+                }
+            }
+            catch (DbUpdateException dbEx) when (IsUniqueConstraintViolation(dbEx))
+            {
+                // Req 3.3, 3.7, 4.8: colisão de UNIQUE → evento já processado por corrida concorrente → rollback + saída limpa.
+                await RollbackAndClearTrackerAsync(transaction, cancellationToken);
+                _logger.LogInformation(
+                    "ProcessCheckoutEventJob: colisão de UNIQUE para ({Gateway}/{OrderId}/{EventType}). Evento já processado.",
+                    key.Gateway, key.ExternalOrderId, key.EventType);
+                return;
+            }
+            catch (CheckoutNonTransientException ntEx)
+            {
+                // Req 9.3, 9.5, Property 23: falha não-transitória → rollback integral, ZERO retry, falha terminante + alerta interno ≤ 60s.
+                await RollbackAndClearTrackerAsync(transaction, cancellationToken);
+                var sanitized = CheckoutPiiMasker.SanitizeForLog($"{ntEx.FailureCode}: {ntEx.Message}");
+                await RecordTerminalFailureAndAlertAsync(key.ExternalOrderId, auditEvent.Id, deterministicJobId, sanitized, currentAttempt, cancellationToken);
+                return;
+            }
+            catch (Exception ex)
+            {
+                // Req 1.9, 4.4, 9.2, 9.5: falha transitória → rollback integral + log + relança para retry Hangfire.
+                await RollbackAndClearTrackerAsync(transaction, cancellationToken);
+                var sanitized = CheckoutPiiMasker.SanitizeForLog(LogSanitizer.SanitizeException(ex));
+
+                _logger.LogError(
+                    ex,
+                    "ProcessCheckoutEventJob: falha transitória na tentativa {Attempt}/{MaxAttempts} para ExternalOrderId={OrderId}. Transação revertida.",
+                    currentAttempt, maxAttempts, key.ExternalOrderId);
+
+                await _auditTrail.RecordDiagnosticAsync(
+                    category: CheckoutAuditTrailService.CategoryJobExecution,
+                    externalOrderId: key.ExternalOrderId,
+                    auditEventId: auditEvent.Id,
+                    action: deterministicJobId,
+                    status: "retry_scheduled",
+                    message: $"Tentativa {currentAttempt}/{maxAttempts} falhou e foi revertida ({ex.GetType().Name}).",
+                    logLevel: "Warning",
+                    detailsJson: sanitized,
+                    cancellationToken: cancellationToken);
+
+                if (currentAttempt >= maxAttempts)
+                {
+                    await RecordTerminalFailureAndAlertAsync(key.ExternalOrderId, auditEvent.Id, deterministicJobId, sanitized, currentAttempt, cancellationToken);
+                }
+
+                throw;
+            }
+            finally
+            {
+                if (transaction is not null)
+                {
+                    await transaction.DisposeAsync();
+                }
+            }
+
+            // === PÓS-COMMIT (Req 4.2, 5.1, 5.2, 6.4, 6.6 — nunca executa se a transação reverteu!) ===
+            await _auditTrail.RecordDiagnosticAsync(
+                category: CheckoutAuditTrailService.CategoryJobExecution,
+                externalOrderId: key.ExternalOrderId,
+                auditEventId: auditEvent.Id,
+                action: deterministicJobId,
+                status: "completed",
+                message: $"Evento {key.EventType} processado com sucesso.",
+                cancellationToken: cancellationToken);
+
+            if (checkoutEvent.EventType == CheckoutEventType.OrderApproved && provisioningResult is not null)
+            {
+                await _provisioningService.ExecutePostCommitActionsAsync(
+                    checkoutEvent,
+                    auditEvent.Id,
+                    provisioningResult,
+                    cancellationToken);
+            }
+            else if ((checkoutEvent.EventType == CheckoutEventType.OrderRefunded ||
+                      checkoutEvent.EventType == CheckoutEventType.Chargeback ||
+                      checkoutEvent.EventType == CheckoutEventType.SubscriptionCanceled) &&
+                     transitionResult is { SubscriptionMatched: true } &&
+                     !string.IsNullOrWhiteSpace(transitionResult.RecipientEmail))
+            {
+                _jobScheduler.EnqueueEmail(new CheckoutEmailDispatchRequest(
+                    Gateway: checkoutEvent.Gateway,
+                    ExternalOrderId: checkoutEvent.ExternalOrderId,
+                    EmailType: CheckoutEmailType.Suspension,
+                    RecipientEmail: transitionResult.RecipientEmail!,
+                    RecipientName: transitionResult.RecipientName,
+                    PlanName: transitionResult.PlanName,
+                    SuspensionReason: transitionResult.Reason ?? "Estorno ou cancelamento registrado pelo gateway de pagamento.",
+                    AuditEventId: auditEvent.Id));
+            }
+        }
+
+        private async Task RecordTerminalFailureAndAlertAsync(
+            string externalOrderId,
+            Guid auditEventId,
+            string deterministicJobId,
+            string sanitizedReason,
+            int totalAttempts,
+            CancellationToken cancellationToken)
+        {
+            await _auditTrail.RecordDiagnosticAsync(
+                category: CheckoutAuditTrailService.CategoryJobTerminalFailure,
+                externalOrderId: externalOrderId,
+                auditEventId: auditEventId,
+                action: deterministicJobId,
+                status: "terminal_failure",
+                message: $"Falha terminante após {totalAttempts} tentativa(s): {sanitizedReason}",
+                logLevel: "Error",
+                cancellationToken: cancellationToken);
+
+            _jobScheduler.EnqueueInternalAlert(externalOrderId, auditEventId, sanitizedReason, totalAttempts);
+        }
+
+        private async Task RollbackAndClearTrackerAsync(IDbContextTransaction? transaction, CancellationToken cancellationToken)
+        {
+            if (transaction is not null)
+            {
+                try
+                {
+                    await transaction.RollbackAsync(cancellationToken);
+                }
+                catch
+                {
+                    // Ignora erro secundário de rollback se a conexão já foi abortada.
+                }
+            }
+
+            _db.ChangeTracker.Clear();
+        }
+
+        /// <summary>
+        /// Detecta violação de constraint UNIQUE no SQL Server (2601/2627) e SQLite (19 / UNIQUE constraint failed).
+        /// </summary>
+        public static bool IsUniqueConstraintViolation(DbUpdateException ex)
+        {
+            for (Exception? cur = ex; cur is not null; cur = cur.InnerException)
+            {
+                if (cur is SqlException sqlEx && (sqlEx.Number == 2601 || sqlEx.Number == 2627))
+                {
+                    return true;
+                }
+
+                var msg = cur.Message;
+                if (!string.IsNullOrEmpty(msg) &&
+                    (msg.Contains("UNIQUE constraint failed", StringComparison.OrdinalIgnoreCase) ||
+                     msg.Contains("duplicate key", StringComparison.OrdinalIgnoreCase) ||
+                     msg.Contains("cannot insert duplicate", StringComparison.OrdinalIgnoreCase)))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+    }
+}

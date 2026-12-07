@@ -1,0 +1,56 @@
+meta {
+  name: 15 Compra aprovada Golden (Fluxo 1)
+  type: http
+  seq: 15
+}
+
+post {
+  url: {{baseUrl}}/api/v1/integrations/checkout/webhook?signature={{signature}}
+  body: text
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+}
+
+body:text {
+  {{rawBody}}
+}
+
+script:pre-request {
+  const CryptoJS = require("crypto-js");
+
+  const orderId = "bru-gld-" + Date.now();
+  bru.setVar("orderId", orderId);
+
+  const goldenEmail = "golden." + Date.now() + "@singularsystem.com.br";
+  bru.setVar("goldenEmail", goldenEmail);
+
+  const body = JSON.stringify({
+    order_id: orderId,
+    webhook_event_type: "order_approved",
+    order_status: "paid",
+    Customer: { email: goldenEmail, full_name: "Comprador Golden Teste" },
+    product_id: bru.getEnvVar("productGolden")
+  });
+
+  const signature = CryptoJS.HmacSHA1(body, bru.getEnvVar("webhookToken")).toString(CryptoJS.enc.Hex);
+
+  bru.setVar("rawBody", body);
+  bru.setVar("signature", signature);
+}
+
+assert {
+  res.status: eq 200
+  res.body.success: eq true
+  res.responseTime: lt 800
+}
+
+docs {
+  Fluxo 1: compra direta de um cliente SEM conta, produto Golden.
+  Esperado apos o job:
+  - Usuario criado com o e-mail guardado em `goldenEmail` e roles AutonomousProfessional + Teacher.
+  - PlanSubscription Active, PlanType Golden (2), QuotaDocuments 0 (ilimitado), ExternalPaymentId = orderId.
+  - E-mail de boas-vindas enviado com link /primeiro-acesso?token=...&email=...
+}
