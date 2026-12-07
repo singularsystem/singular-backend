@@ -1,0 +1,35 @@
+meta {
+  name: 04 Reenvio publico de primeiro acesso (sem login)
+  type: http
+  seq: 4
+}
+
+post {
+  url: {{baseUrl}}/api/v1/users/first-access/resend
+  body: json
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+}
+
+body:json {
+  {
+    "email": "{{buyerEmail}}"
+  }
+}
+
+assert {
+  res.status: eq 200
+  res.body.success: eq true
+}
+
+docs {
+  Reenvio publico do link de primeiro acesso (nao exige autenticacao).
+  - Resposta 200 com mensagem fixa para conta existente ou inexistente (anti-enumeracao).
+  - Enfileira PublicAccountEmailJob (FirstAccessResend): so envia e-mail e invalida o token anterior
+    se a conta existir, estiver ativa e tiver MustChangePassword = true.
+  - Limite: 3 requisicoes por 60 min por e-mail normalizado e 20 req/60 min por IP (HTTP 429 + Retry-After).
+  - E-mail invalido ou > 254 caracteres retorna HTTP 400 sem contar no limite.
+}

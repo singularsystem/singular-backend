@@ -30,10 +30,12 @@ Os de idempotência e de fluxo encadeado reutilizam o `order_id` guardado nas va
    - `04 Cancelamento (suspensao)`
    - `05 Recompra apos suspensao (reativacao)`
    - `06 Renovacao`
-   - demais casos de segurança e borda (`07` a `13`).
+   - `07 Compra plano Empresa` (`SchoolAdmin` + `MaxUsers`) e `15 Compra aprovada Golden (Fluxo 1)` (`AutonomousProfessional + Teacher`)
+   - demais casos de segurança e borda (`08` a `14`).
 3. Aguarde 5 a 10 s entre o webhook e a consulta, pois o provisionamento roda em job Hangfire.
 4. `02 - Painel de Auditoria`: listar eventos, ver cadeia, payload e reprocessar.
-5. `03 - Primeiro Acesso`: reenvio de e-mail e conclusão de senha (precisa do token recebido por e-mail).
+5. `03 - Primeiro Acesso`: reenvio autenticado (`resend-first-access`), reenvio público sem login (`first-access/resend`) e conclusão de senha (`complete-first-access`).
+6. `05 - Recuperacao de Senha`: pedido público (`forgot-password`), redefinição com token (`reset-password-with-token`) e caso de token inválido (400).
 
 ## Pré-requisitos no backend
 
