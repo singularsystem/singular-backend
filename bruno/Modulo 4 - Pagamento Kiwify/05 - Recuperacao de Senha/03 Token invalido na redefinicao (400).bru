@@ -1,0 +1,34 @@
+meta {
+  name: 03 Token invalido na redefinicao (400)
+  type: http
+  seq: 3
+}
+
+post {
+  url: {{baseUrl}}/api/v1/users/reset-password-with-token
+  body: json
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+}
+
+body:json {
+  {
+    "email": "{{buyerEmail}}",
+    "token": "token-invalido-teste-123",
+    "newPassword": "Singular@2027"
+  }
+}
+
+assert {
+  res.status: eq 400
+  res.body.success: eq false
+  res.body.data.expiredOrInvalidToken: eq true
+  res.body.data.canResend: eq true
+}
+
+docs {
+  Valida resposta de erro estruturada quando o token de redefinicao e invalido, expirado ou ja utilizado.
+}
