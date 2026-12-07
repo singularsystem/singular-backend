@@ -30,7 +30,8 @@ namespace SingularSystem.Jobs
         UpgradeConfirmation = 2,
         Suspension = 3,
         Reactivation = 4,
-        ResendFirstAccess = 5
+        ResendFirstAccess = 5,
+        PasswordReset = 6
     }
 
     public sealed record CheckoutEmailDispatchRequest(

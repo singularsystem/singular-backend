@@ -12,6 +12,7 @@ namespace SingularSystem.Services
     public interface ICheckoutEmailService
     {
         string BuildFirstAccessLink(string token, string email);
+        string BuildPasswordResetLink(string token, string email);
         RenderedCheckoutEmail Render(CheckoutEmailDispatchRequest request);
     }
 
@@ -43,6 +44,15 @@ namespace SingularSystem.Services
             return $"{baseUrl}/primeiro-acesso?token={Uri.EscapeDataString(token)}&email={Uri.EscapeDataString(email)}";
         }
 
+        public string BuildPasswordResetLink(string token, string email)
+        {
+            var baseUrl = string.IsNullOrWhiteSpace(_options.FrontendUrl)
+                ? "https://app.singularsystem.com.br"
+                : _options.FrontendUrl.Trim().TrimEnd('/');
+
+            return $"{baseUrl}/recuperar-senha/redefinir?token={Uri.EscapeDataString(token)}&email={Uri.EscapeDataString(email)}";
+        }
+
         public RenderedCheckoutEmail Render(CheckoutEmailDispatchRequest request)
         {
             ArgumentNullException.ThrowIfNull(request);
@@ -54,6 +64,7 @@ namespace SingularSystem.Services
                 CheckoutEmailType.UpgradeConfirmation => RenderUpgrade(request),
                 CheckoutEmailType.Suspension => RenderSuspension(request),
                 CheckoutEmailType.Reactivation => RenderReactivation(request),
+                CheckoutEmailType.PasswordReset => RenderPasswordReset(request),
                 _ => throw new ArgumentOutOfRangeException(nameof(request.EmailType), request.EmailType, "Tipo de e-mail de checkout inválido.")
             };
         }
@@ -157,6 +168,29 @@ namespace SingularSystem.Services
     <li><strong>Data de reativação:</strong> {activatedAt}</li>
 </ul>
 <p>Todos os seus dados preservados já estão novamente disponíveis para edição.</p>";
+
+            return new RenderedCheckoutEmail(subject, EmailLayout.Wrap(subject, innerHtml));
+        }
+
+        private RenderedCheckoutEmail RenderPasswordReset(CheckoutEmailDispatchRequest request)
+        {
+            var lifetimeHours = Math.Max(1, _options.TokenLifetimeHours);
+            var safeName = WebUtility.HtmlEncode(string.IsNullOrWhiteSpace(request.RecipientName) ? "Profissional" : request.RecipientName.Trim());
+            var link = BuildPasswordResetLink(request.FirstAccessToken ?? string.Empty, request.RecipientEmail);
+            var safeLink = WebUtility.HtmlEncode(link);
+
+            const string subject = "Singular System — Redefinição de senha";
+
+            var innerHtml = $@"
+<h2 style=""margin-top: 0; color: {EmailLayout.PrimaryColor};"">Solicitação de redefinição de senha</h2>
+<p>Olá, {safeName}.</p>
+<p>Recebemos uma solicitação para redefinir a senha da sua conta na Singular System.</p>
+<p>Clique no botão abaixo para escolher uma nova senha:</p>
+<p style=""text-align: center; margin: 28px 0;"">
+    <a href=""{safeLink}"" style=""display: inline-block; background-color: {EmailLayout.AccentColor}; color: #ffffff; text-decoration: none; padding: 12px 24px; border-radius: 6px; font-weight: 600;"">Redefinir minha senha</a>
+</p>
+<p style=""font-size: 13px; color: #475569;""><strong>Importante:</strong> este link de redefinição é de <strong>uso único</strong> e tem validade de <strong>{lifetimeHours} horas</strong>. Se você não solicitou esta alteração, ignore este e-mail com segurança — sua senha atual permanecerá inalterada.</p>
+<p style=""font-size: 12px; color: #64748b; word-break: break-all;"">Se o botão não funcionar, copie e cole este endereço no navegador:<br>{safeLink}</p>";
 
             return new RenderedCheckoutEmail(subject, EmailLayout.Wrap(subject, innerHtml));
         }
