@@ -92,6 +92,10 @@ namespace SingularSystem.Services
             var now = DateTime.UtcNow;
             var periodMonths = Math.Max(1, mapping.PeriodMonths);
             var resolvedMaxUsers = ResolveMaxUsers(mapping, checkoutEvent);
+            var isTrialStart = checkoutEvent.EventType == CheckoutEventType.SubscriptionTrialStarted;
+            var periodEnd = isTrialStart
+                ? (checkoutEvent.TrialEndUtc ?? now.AddDays(7))
+                : now.AddMonths(periodMonths);
 
             // 3. Decisão de fluxo dentro da MESMA transação por e-mail normalizado (Req 4.6)
             var existingUser = await _db.Users
@@ -151,7 +155,7 @@ namespace SingularSystem.Services
                     MaxUsers = resolvedMaxUsers,
                     ExternalPaymentId = checkoutEvent.ExternalOrderId,
                     StartDate = now,
-                    EndDate = now.AddMonths(periodMonths),
+                    EndDate = periodEnd,
                     CreatedAt = now
                 };
 
@@ -188,15 +192,29 @@ namespace SingularSystem.Services
                     .FirstOrDefaultAsync(cancellationToken);
 
                 var wasReactivated = existingSubscription?.Status == SubscriptionStatus.Suspended;
+                var isSamePlanContinuation = false;
 
                 if (existingSubscription is not null)
                 {
+                    // Primeira cobrança pós-trial (order_id novo, mesma assinatura do gateway, mesmo plano):
+                    // só estende o período, mantém o vínculo por subscription_id e não é upgrade.
+                    isSamePlanContinuation = !isTrialStart
+                        && existingSubscription.Status == SubscriptionStatus.Active
+                        && existingSubscription.PlanType == mapping.PlanType
+                        && !string.IsNullOrWhiteSpace(checkoutEvent.ExternalSubscriptionId)
+                        && existingSubscription.ExternalPaymentId == checkoutEvent.ExternalSubscriptionId;
+
                     existingSubscription.PlanType = mapping.PlanType;
                     existingSubscription.QuotaDocuments = mapping.QuotaDocuments;
                     existingSubscription.MaxUsers = resolvedMaxUsers;
-                    existingSubscription.ExternalPaymentId = checkoutEvent.ExternalOrderId;
+                    if (!isSamePlanContinuation)
+                    {
+                        existingSubscription.ExternalPaymentId = checkoutEvent.ExternalOrderId;
+                    }
                     existingSubscription.StartDate = now;
-                    existingSubscription.EndDate = now.AddMonths(periodMonths);
+                    existingSubscription.EndDate = isSamePlanContinuation && existingSubscription.EndDate > periodEnd
+                        ? existingSubscription.EndDate
+                        : periodEnd;
                     existingSubscription.Status = SubscriptionStatus.Active;
                     existingSubscription.UpdatedAt = now;
                 }
@@ -212,7 +230,7 @@ namespace SingularSystem.Services
                         MaxUsers = resolvedMaxUsers,
                         ExternalPaymentId = checkoutEvent.ExternalOrderId,
                         StartDate = now,
-                        EndDate = now.AddMonths(periodMonths),
+                        EndDate = periodEnd,
                         CreatedAt = now
                     };
                     _db.PlanSubscriptions.Add(existingSubscription);
@@ -252,7 +270,8 @@ namespace SingularSystem.Services
                     QuotaDocuments: existingSubscription.QuotaDocuments,
                     MaxUsers: existingSubscription.MaxUsers,
                     BuyerEmail: existingUser.Email ?? email,
-                    BuyerName: existingUser.FullName);
+                    BuyerName: existingUser.FullName,
+                    IsSamePlanContinuation: isSamePlanContinuation);
             }
         }
 
@@ -315,7 +334,7 @@ namespace SingularSystem.Services
                         AuditEventId: auditEventId));
                 }
             }
-            else
+            else if (!result.IsSamePlanContinuation)
             {
                 // Req 5.2: e-mail de confirmação de upgrade
                 _jobScheduler.EnqueueEmail(new CheckoutEmailDispatchRequest(

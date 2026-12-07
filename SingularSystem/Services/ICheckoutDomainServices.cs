@@ -31,7 +31,8 @@ namespace SingularSystem.Services
         int QuotaDocuments,
         int MaxUsers,
         string BuyerEmail,
-        string? BuyerName);
+        string? BuyerName,
+        bool IsSamePlanContinuation = false);
 
     public sealed record SubscriptionTransitionResult(
         bool SubscriptionMatched,
