@@ -126,15 +126,15 @@ namespace SingularSystem.Tests.Checkout
 
             Assert.Equal(PlanType.Standard, seeds[0].PlanType);
             Assert.Equal(5, seeds[0].QuotaDocuments);
-            Assert.Equal("AutonomousProfessional", seeds[0].Role);
+            Assert.Equal("AutonomousProfessional,Teacher", seeds[0].Role);
 
             Assert.Equal(PlanType.Golden, seeds[1].PlanType);
             Assert.Equal(0, seeds[1].QuotaDocuments);
-            Assert.Equal("AutonomousProfessional", seeds[1].Role);
+            Assert.Equal("AutonomousProfessional,Teacher", seeds[1].Role);
 
             Assert.Equal(PlanType.Empresa, seeds[2].PlanType);
             Assert.Equal(0, seeds[2].QuotaDocuments);
-            Assert.Equal("ClinicAdmin", seeds[2].Role);
+            Assert.Equal("SchoolAdmin", seeds[2].Role);
 
             // Tentativa de duplicar (Gateway, ProductId) deve violar UNIQUE
             ctx.CheckoutProductPlanMaps.Add(new CheckoutProductPlanMap

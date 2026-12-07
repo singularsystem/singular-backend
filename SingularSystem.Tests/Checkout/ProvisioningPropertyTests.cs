@@ -76,14 +76,18 @@ namespace SingularSystem.Tests.Checkout
                 _ => PlanType.Empresa
             };
             var expectedQuota = expectedPlan == PlanType.Standard ? 5 : 0;
-            var expectedRole = expectedPlan == PlanType.Empresa ? "ClinicAdmin" : "AutonomousProfessional";
+            var expectedRoles = expectedPlan == PlanType.Empresa
+                ? new[] { "SchoolAdmin" }
+                : new[] { "AutonomousProfessional", "Teacher" };
             var expectedMaxUsers = expectedPlan == PlanType.Empresa ? c.EmpresaMaxUsers : 0;
+
+            var rolesMatch = expectedRoles.All(r => roles.Contains(r)) && roles.Count == expectedRoles.Length;
 
             var ok = string.Equals(user.Email, email, StringComparison.OrdinalIgnoreCase)
                 && user.MustChangePassword
                 && string.IsNullOrEmpty(user.PasswordHash)
                 && user.TenantId == user.Id
-                && roles.Contains(expectedRole)
+                && rolesMatch
                 && sub.TenantId == user.Id
                 && sub.Status == SubscriptionStatus.Active
                 && sub.PlanType == expectedPlan
@@ -175,7 +179,9 @@ namespace SingularSystem.Tests.Checkout
                 "kiwify-plan-golden" => PlanType.Golden,
                 _ => PlanType.Empresa
             };
-            var expectedRole = expectedPlan == PlanType.Empresa ? "ClinicAdmin" : "AutonomousProfessional";
+            var expectedRoles = expectedPlan == PlanType.Empresa
+                ? new[] { "SchoolAdmin" }
+                : new[] { "AutonomousProfessional", "Teacher" };
             var expectedQuota = expectedPlan == PlanType.Standard ? 5 : 0;
             var expectedMaxUsers = expectedPlan == PlanType.Empresa ? c.EmpresaMaxUsers : 0;
 
@@ -186,8 +192,8 @@ namespace SingularSystem.Tests.Checkout
                 && sub.QuotaDocuments == expectedQuota
                 && sub.MaxUsers == expectedMaxUsers
                 && sub.ExternalPaymentId == upgradeOrderId
-                && roles.Contains(expectedRole)
-                && roles.Count == 1;
+                && expectedRoles.All(r => roles.Contains(r))
+                && roles.Count == expectedRoles.Length;
 
             return ok.ToProperty()
                 .Label($"subIdMatch={sub.ID == initialSubId}, status={sub.Status}, plan={sub.PlanType}/{expectedPlan}, roles={string.Join(",", roles)}");
