@@ -233,6 +233,7 @@ builder.Services.AddScoped<IIBGEService, IBGEService>();
 builder.Services.AddScoped<NotificationService>();
 builder.Services.AddScoped<IFileStorageService, FileStorageService>();
 builder.Services.AddScoped<IIssuerLogoStore, S3IssuerLogoStore>();
+builder.Services.AddScoped<IIssuerProfileService, IssuerProfileService>();
 builder.Services.AddScoped<IIssuerResolver, IssuerResolver>();
 builder.Services.AddScoped<IDocumentValidationService, DocumentValidationService>();
 builder.Services.AddSingleton<IConverter>(new SynchronizedConverter(new PdfTools()));
