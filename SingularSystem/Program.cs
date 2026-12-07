@@ -97,6 +97,25 @@ builder.Services.Configure<ForwardedHeadersOptions>(options =>
 builder.Services.AddRateLimiter(options =>
 {
     options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.OnRejected = async (context, cancellationToken) =>
+    {
+        var retryAfterSeconds = 3600;
+        if (context.Lease.TryGetMetadata(MetadataName.RetryAfter, out var retryAfter))
+        {
+            retryAfterSeconds = Math.Clamp((int)Math.Ceiling(retryAfter.TotalSeconds), 1, 3600);
+        }
+
+        context.HttpContext.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+        context.HttpContext.Response.Headers.RetryAfter = retryAfterSeconds.ToString(CultureInfo.InvariantCulture);
+        context.HttpContext.Response.ContentType = "application/json; charset=utf-8";
+
+        var payload = new ApiResponse<object>
+        {
+            Success = false,
+            Message = "Muitas solicitações. Aguarde antes de tentar novamente."
+        };
+        await context.HttpContext.Response.WriteAsync(JsonSerializer.Serialize(payload), cancellationToken);
+    };
     options.AddPolicy("public-validation", httpContext =>
     {
         var remoteIp = httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
@@ -106,6 +125,18 @@ builder.Services.AddRateLimiter(options =>
             {
                 PermitLimit = 30,
                 Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0
+            });
+    });
+    options.AddPolicy("public-account-email", httpContext =>
+    {
+        var remoteIp = httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+        return RateLimitPartition.GetFixedWindowLimiter(
+            remoteIp,
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 20,
+                Window = TimeSpan.FromMinutes(60),
                 QueueLimit = 0
             });
     });
@@ -248,6 +279,9 @@ builder.Services.AddSingleton<ICheckoutJobScheduler, HangfireCheckoutJobSchedule
 builder.Services.AddScoped<IProcessCheckoutEventJob, ProcessCheckoutEventJob>();
 builder.Services.AddScoped<ISendTransactionalEmailJob, SendTransactionalEmailJob>();
 builder.Services.AddScoped<ICheckoutInternalAlertJob, CheckoutInternalAlertJob>();
+builder.Services.AddMemoryCache();
+builder.Services.AddSingleton<IEmailRateLimiter, EmailRateLimiter>();
+builder.Services.AddScoped<IPublicAccountEmailJob, PublicAccountEmailJob>();
 builder.Services.AddScoped<CheckoutReconcileJob>();
 
 builder.Services.Configure<RequestLocalizationOptions>(options =>
