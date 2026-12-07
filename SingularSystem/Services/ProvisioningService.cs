@@ -90,7 +90,7 @@ namespace SingularSystem.Services
 
             var normalizedEmail = _userManager.NormalizeEmail(email);
             var now = DateTime.UtcNow;
-            var periodMonths = Math.Max(1, mapping.PeriodMonths);
+            var periodMonths = CheckoutPeriodResolver.Resolve(mapping, checkoutEvent) ?? 1;
             var resolvedMaxUsers = ResolveMaxUsers(mapping, checkoutEvent);
             var isTrialStart = checkoutEvent.EventType == CheckoutEventType.SubscriptionTrialStarted;
             var periodEnd = isTrialStart

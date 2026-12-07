@@ -110,9 +110,10 @@ namespace SingularSystem.Services
             // anterior da própria assinatura em vez de cair para 1 mês (evita encurtar planos
             // trimestrais/anuais na renovação).
             int periodMonths;
-            if (mapping is not null)
+            var resolvedPeriod = CheckoutPeriodResolver.Resolve(mapping, checkoutEvent);
+            if (resolvedPeriod.HasValue)
             {
-                periodMonths = Math.Max(1, mapping.PeriodMonths);
+                periodMonths = resolvedPeriod.Value;
             }
             else
             {

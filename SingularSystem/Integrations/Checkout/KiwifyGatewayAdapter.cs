@@ -163,6 +163,7 @@ namespace SingularSystem.Integrations.Checkout
                 ?? string.Empty;
 
             var maxUsers = ExtractMaxUsers(root);
+            var planFrequency = ExtractPlanFrequency(root);
 
             var rawJson = Encoding.UTF8.GetString(rawBody);
 
@@ -179,6 +180,8 @@ namespace SingularSystem.Integrations.Checkout
                 BuyerName = buyerName?.Trim(),
                 ProductId = productId.Trim(),
                 MaxUsers = maxUsers,
+                PlanFrequency = planFrequency,
+                PlanPeriodMonths = MapFrequencyToMonths(planFrequency),
                 RawJson = rawJson,
                 ReceivedAtUtc = DateTime.UtcNow
             };
@@ -216,6 +219,34 @@ namespace SingularSystem.Integrations.Checkout
                 "subscription_trial_started" => CheckoutEventType.SubscriptionTrialStarted,
                 "subscription_trial_canceled" => CheckoutEventType.SubscriptionTrialCanceled,
                 _ => CheckoutEventType.Unknown
+            };
+        }
+
+        private static string? ExtractPlanFrequency(JsonElement root)
+        {
+            if (!TryGetPropertyCaseInsensitive(root, "Subscription", out var sub) ||
+                !TryGetPropertyCaseInsensitive(sub, "plan", out var plan))
+            {
+                return null;
+            }
+
+            var value = GetStringCaseInsensitive(plan, "frequency")?.Trim();
+            return string.IsNullOrEmpty(value) ? null : value;
+        }
+
+        /// <summary>
+        /// Converte <c>frequency</c> da Kiwify em meses. Semanal e valores desconhecidos retornam null.
+        /// </summary>
+        internal static int? MapFrequencyToMonths(string? frequency)
+        {
+            return frequency?.Trim().ToLowerInvariant() switch
+            {
+                "monthly" => 1,
+                "bimonthly" => 2,
+                "quarterly" => 3,
+                "semi-annually" => 6,
+                "annually" => 12,
+                _ => null
             };
         }
 
