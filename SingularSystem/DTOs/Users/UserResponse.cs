@@ -36,5 +36,6 @@ namespace SingularSystem.DTOs.Users
         public string PlanStatus { get; set; } = "Active";
         public int QuotaDocuments { get; set; } = 0;
         public int QuotaUsed { get; set; } = 0;
+        public DateTime? PlanEndDate { get; set; }
     }
 }
