@@ -31,6 +31,14 @@ namespace SingularSystem.Integrations.Checkout
         public string? OrderStatus { get; init; }
         public string BuyerEmail { get; init; } = string.Empty;
         public string? BuyerName { get; init; }
+
+        /// <summary>
+        /// CPF bruto lido de Customer.CPF mantido exclusivamente em memória durante o processamento
+        /// para cálculo de Hash_CPF (nunca persistido nem serializado em logs/respostas — Req 3.1, 3.7).
+        /// </summary>
+        [JsonIgnore]
+        public string? BuyerCpfRaw { get; init; }
+
         public string ProductId { get; init; } = string.Empty;
 
         /// <summary>

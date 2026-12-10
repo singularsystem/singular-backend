@@ -33,6 +33,15 @@ namespace SingularSystem.Security
             @"[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+",
             RegexOptions.Compiled);
 
+        // Req 3.7, Property 16: mascara CPF formatado (000.000.000-00) e sequências de 11 dígitos sem revelar > 2 dígitos
+        private static readonly Regex FormattedCpfPattern = new(
+            @"(?<!\d)\d{3}\.\d{3}\.\d{3}-\d{2}(?!\d)",
+            RegexOptions.Compiled);
+
+        private static readonly Regex RawCpfDigitsPattern = new(
+            @"(?<!\d)\d{11}(?!\d)",
+            RegexOptions.Compiled);
+
         /// <summary>
         /// Mascara um endereço de e-mail como 2 primeiros caracteres + <c>***@domínio</c> (Req 8.6, Property 18).
         /// </summary>
@@ -132,6 +141,8 @@ namespace SingularSystem.Security
 
             text = EmailPattern.Replace(text, m => MaskEmail(m.Value));
             text = LogSanitizer.Sanitize(text);
+            text = FormattedCpfPattern.Replace(text, "[REDACTED_CPF]");
+            text = RawCpfDigitsPattern.Replace(text, "[REDACTED_CPF]");
             return text;
         }
 

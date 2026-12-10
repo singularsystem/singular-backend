@@ -65,6 +65,7 @@ namespace SingularSystem.Services
                 CheckoutEmailType.Suspension => RenderSuspension(request),
                 CheckoutEmailType.Reactivation => RenderReactivation(request),
                 CheckoutEmailType.PasswordReset => RenderPasswordReset(request),
+                CheckoutEmailType.BlockedPurchaseSupportAlert => RenderBlockedPurchaseSupportAlert(request),
                 _ => throw new ArgumentOutOfRangeException(nameof(request.EmailType), request.EmailType, "Tipo de e-mail de checkout inválido.")
             };
         }
@@ -191,6 +192,32 @@ namespace SingularSystem.Services
 </p>
 <p style=""font-size: 13px; color: #475569;""><strong>Importante:</strong> este link de redefinição é de <strong>uso único</strong> e tem validade de <strong>{lifetimeHours} horas</strong>. Se você não solicitou esta alteração, ignore este e-mail com segurança — sua senha atual permanecerá inalterada.</p>
 <p style=""font-size: 12px; color: #64748b; word-break: break-all;"">Se o botão não funcionar, copie e cole este endereço no navegador:<br>{safeLink}</p>";
+
+            return new RenderedCheckoutEmail(subject, EmailLayout.Wrap(subject, innerHtml));
+        }
+
+        private static RenderedCheckoutEmail RenderBlockedPurchaseSupportAlert(CheckoutEmailDispatchRequest request)
+        {
+            // Req 14.4, Property 32: contém APENAS ExternalOrderId, BlockedAtUtc e instrução fixa de devolução na Kiwify;
+            // NUNCA inclui CPF, Hash_CPF, nome ou e-mail do comprador.
+            var safeOrderId = WebUtility.HtmlEncode(string.IsNullOrWhiteSpace(request.ExternalOrderId) ? "desconhecido" : request.ExternalOrderId.Trim());
+            var blockedUtc = request.ActivatedAtUtc.HasValue
+                ? (request.ActivatedAtUtc.Value.Kind == DateTimeKind.Utc
+                    ? request.ActivatedAtUtc.Value
+                    : DateTime.SpecifyKind(request.ActivatedAtUtc.Value.ToUniversalTime(), DateTimeKind.Utc))
+                : DateTime.UtcNow;
+            var formattedUtc = blockedUtc.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
+
+            var subject = $"Singular System — Compra bloqueada ({safeOrderId})";
+
+            var innerHtml = $@"
+<h2 style=""margin-top: 0; color: {EmailLayout.PrimaryColor};"">Compra bloqueada — ação necessária no gateway</h2>
+<p>Uma compra nova foi bloqueada automaticamente pelo bloqueio de recompra e nenhuma conta foi provisionada.</p>
+<ul style=""background-color: {EmailLayout.BackgroundColor}; padding: 16px 24px; border-radius: 6px;"">
+    <li><strong>ExternalOrderId:</strong> {safeOrderId}</li>
+    <li><strong>Data e hora do bloqueio (UTC):</strong> {formattedUtc}</li>
+</ul>
+<p><strong>Instrução operacional:</strong> acesse a Kiwify em <strong>Vendas → localizar pedido → reembolsar</strong> para devolver o valor ao comprador (ou utilize a liberação administrativa caso a compra deva ser provisionada).</p>";
 
             return new RenderedCheckoutEmail(subject, EmailLayout.Wrap(subject, innerHtml));
         }
