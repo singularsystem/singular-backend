@@ -1,0 +1,22 @@
+meta {
+  name: 07 Reprocessar evento
+  type: http
+  seq: 7
+}
+
+post {
+  url: {{baseUrl}}/api/v1/admin/checkout/events/{{auditEventId}}/reprocess
+  body: none
+  auth: inherit
+}
+
+assert {
+  res.status: eq 200
+  res.body.success: eq true
+}
+
+docs {
+  Reenfileira um evento que falhou (por exemplo, o do request 13 depois de mapear o produto).
+  Se o evento ja foi processado, responde 200 informando que a idempotencia foi preservada, sem novo efeito.
+  Para reprocessar um evento especifico, defina `auditEventId` com o id do evento (copie da listagem).
+}

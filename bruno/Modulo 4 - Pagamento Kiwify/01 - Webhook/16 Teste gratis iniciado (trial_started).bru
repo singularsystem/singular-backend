@@ -1,0 +1,70 @@
+meta {
+  name: 16 Teste gratis iniciado (trial_started)
+  type: http
+  seq: 16
+}
+
+post {
+  url: {{baseUrl}}/api/v1/integrations/checkout/webhook?signature={{signature}}
+  body: text
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+}
+
+body:text {
+  {{rawBody}}
+}
+
+script:pre-request {
+  const CryptoJS = require("crypto-js");
+
+  // Um subscription_id novo por execucao. Os requests 17 e 18 reutilizam esta variavel.
+  const subscriptionId = "bru-sub-" + Date.now();
+  bru.setVar("subscriptionId", subscriptionId);
+
+  const trialStart = new Date();
+  const trialEnd = new Date(trialStart.getTime() + 7 * 24 * 60 * 60 * 1000);
+  bru.setVar("trialEnd", trialEnd.toISOString());
+
+  const body = JSON.stringify({
+    webhook_event_type: "subscription_trial_started",
+    order_id: null,
+    order_ref: null,
+    order_status: "trial",
+    subscription_id: subscriptionId,
+    Customer: { email: bru.getEnvVar("buyerEmail"), full_name: "Comprador de Teste" },
+    Product: { product_id: bru.getEnvVar("productStandard") },
+    Subscription: {
+      id: subscriptionId,
+      trial_start: trialStart.toISOString(),
+      trial_end: trialEnd.toISOString()
+    }
+  });
+
+  const signature = CryptoJS.HmacSHA1(body, bru.getEnvVar("webhookToken")).toString(CryptoJS.enc.Hex);
+
+  bru.setVar("rawBody", body);
+  bru.setVar("signature", signature);
+  bru.setVar("lastSignedBody", body);
+  bru.setVar("lastSignature", signature);
+}
+
+assert {
+  res.status: eq 200
+  res.body.success: eq true
+}
+
+docs {
+  Teste gratis de 7 dias (Kiwify): order_id e null; o identificador e o subscription_id.
+
+  Depois de 5 a 10 s, confira:
+  - Usuario criado com o e-mail {{buyerEmail}} (se ainda nao existir).
+  - PlanSubscription Active, ExternalPaymentId = subscriptionId, EndDate = trial_end.
+  - 1 e-mail de boas-vindas (primeiro acesso).
+  - 1 linha em ProcessedCheckoutEvents (EventType = subscription_trial_started).
+
+  Reenviar este mesmo corpo (request 02 usa lastSignedBody) nao deve criar nada novo.
+}

@@ -1,0 +1,48 @@
+meta {
+  name: 10 Corpo adulterado (tamper de 1 byte)
+  type: http
+  seq: 10
+}
+
+post {
+  url: {{baseUrl}}/api/v1/integrations/checkout/webhook?signature={{signature}}
+  body: text
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+}
+
+body:text {
+  {{rawBody}}
+}
+
+script:pre-request {
+  const CryptoJS = require("crypto-js");
+
+  const original = JSON.stringify({
+    order_id: "bru-tamper-" + Date.now(),
+    webhook_event_type: "order_approved",
+    order_status: "paid",
+    Customer: { email: "tamper@singularsystem.com.br" },
+    product_id: bru.getEnvVar("productStandard")
+  });
+
+  // Assina o corpo original e depois altera um unico caractere antes de enviar.
+  const signature = CryptoJS.HmacSHA1(original, bru.getEnvVar("webhookToken")).toString(CryptoJS.enc.Hex);
+
+  const tampered = original.replace("paid", "paie");
+
+  bru.setVar("rawBody", tampered);
+  bru.setVar("signature", signature);
+}
+
+assert {
+  res.status: eq 401
+}
+
+docs {
+  A assinatura corresponde ao corpo original, mas o corpo enviado teve 1 byte alterado ("paid" -> "paie").
+  Esperado: 401 e nenhum efeito.
+}

@@ -21,9 +21,12 @@ using Hangfire;
 using Hangfire.SqlServer;
 using SingularSystem.Authorization;
 using SingularSystem.Filters;
+using SingularSystem.Integrations.Checkout;
+using SingularSystem.Jobs;
 using SingularSystem.Middleware;
 using SingularSystem.Models;
 using Microsoft.AspNetCore.Diagnostics;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using System.Text.Json;
 
@@ -37,6 +40,7 @@ var builder = WebApplication.CreateBuilder(args);
 // Fail-fast consolidado de inicialização (Req 5.1-5.8, Property 5, Task 12.1)
 ConfigValidator.ValidateOrExit(builder.Configuration);
 NeckBookStartupValidator.ValidateOrExit(builder.Configuration);
+CheckoutStartupValidator.ValidateOrExit(builder.Configuration);
 
 QuestPDF.Settings.License = LicenseType.Community;
 SingularSystem.Fonts.PdfFonts.EnsureRegistered();
@@ -94,6 +98,25 @@ builder.Services.Configure<ForwardedHeadersOptions>(options =>
 builder.Services.AddRateLimiter(options =>
 {
     options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.OnRejected = async (context, cancellationToken) =>
+    {
+        var retryAfterSeconds = 3600;
+        if (context.Lease.TryGetMetadata(MetadataName.RetryAfter, out var retryAfter))
+        {
+            retryAfterSeconds = Math.Clamp((int)Math.Ceiling(retryAfter.TotalSeconds), 1, 3600);
+        }
+
+        context.HttpContext.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+        context.HttpContext.Response.Headers.RetryAfter = retryAfterSeconds.ToString(CultureInfo.InvariantCulture);
+        context.HttpContext.Response.ContentType = "application/json; charset=utf-8";
+
+        var payload = new ApiResponse<object>
+        {
+            Success = false,
+            Message = "Muitas solicitações. Aguarde antes de tentar novamente."
+        };
+        await context.HttpContext.Response.WriteAsync(JsonSerializer.Serialize(payload), cancellationToken);
+    };
     options.AddPolicy("public-validation", httpContext =>
     {
         var remoteIp = httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
@@ -103,6 +126,18 @@ builder.Services.AddRateLimiter(options =>
             {
                 PermitLimit = 30,
                 Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0
+            });
+    });
+    options.AddPolicy("public-account-email", httpContext =>
+    {
+        var remoteIp = httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+        return RateLimitPartition.GetFixedWindowLimiter(
+            remoteIp,
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 20,
+                Window = TimeSpan.FromMinutes(60),
                 QueueLimit = 0
             });
     });
@@ -145,7 +180,14 @@ builder.Services.AddHangfire(config =>
 builder.Services.AddHangfireServer(options =>
 {
     options.WorkerCount = Environment.ProcessorCount * 2;
-    options.Queues = new[] { "default", "necksign", "signatures" };
+    options.Queues = new[]
+    {
+        "default",
+        "necksign",
+        "signatures",
+        CheckoutJobIds.CheckoutQueue,
+        CheckoutJobIds.CheckoutEmailQueue
+    };
 });
 
 
@@ -222,6 +264,29 @@ builder.Services.AddScoped<NeckBookPayloadAssembler>();
 builder.Services.AddPlanServices();
 builder.Services.AddScoped<IDashboardStatisticsPolicy, DashboardStatisticsPolicy>();
 builder.Services.AddScoped<IDashboardTenantReader, DashboardTenantReader>();
+
+// Módulo 4 — Checkout, Webhooks & Provisionamento Automático (Task 12.1)
+builder.Services.Configure<CheckoutOptions>(builder.Configuration.GetSection(CheckoutOptions.SectionName));
+var tokenLifetimeHours = builder.Configuration.GetValue<int?>("Checkout:TokenLifetimeHours") ?? 24;
+builder.Services.Configure<DataProtectionTokenProviderOptions>(options =>
+{
+    options.TokenLifespan = TimeSpan.FromHours(Math.Max(1, tokenLifetimeHours));
+});
+builder.Services.AddSingleton<CheckoutPayloadProtector>();
+builder.Services.AddScoped<ICheckoutGatewayAdapter, KiwifyGatewayAdapter>();
+builder.Services.AddScoped<ICheckoutProductPlanResolver, CheckoutProductPlanResolver>();
+builder.Services.AddScoped<ICheckoutAuditTrailService, CheckoutAuditTrailService>();
+builder.Services.AddScoped<ICheckoutEmailService, CheckoutEmailService>();
+builder.Services.AddScoped<IProvisioningService, ProvisioningService>();
+builder.Services.AddScoped<ISubscriptionTransitionService, SubscriptionTransitionService>();
+builder.Services.AddSingleton<ICheckoutJobScheduler, HangfireCheckoutJobScheduler>();
+builder.Services.AddScoped<IProcessCheckoutEventJob, ProcessCheckoutEventJob>();
+builder.Services.AddScoped<ISendTransactionalEmailJob, SendTransactionalEmailJob>();
+builder.Services.AddScoped<ICheckoutInternalAlertJob, CheckoutInternalAlertJob>();
+builder.Services.AddMemoryCache();
+builder.Services.AddSingleton<IEmailRateLimiter, EmailRateLimiter>();
+builder.Services.AddScoped<IPublicAccountEmailJob, PublicAccountEmailJob>();
+builder.Services.AddScoped<CheckoutReconcileJob>();
 
 builder.Services.Configure<RequestLocalizationOptions>(options =>
 {
@@ -415,6 +480,15 @@ RecurringJob.AddOrUpdate<ISignatureService>(
     "*/5 * * * *"
 );
 RecurringJob.RemoveIfExists("sync-necksign");
+
+// Módulo 4 (Task 4.3 / 12.1): job recorrente checkout-reconcile a cada 5 min para re-enfileirar
+// eventos aceitos cujo enqueue inicial falhou, a partir do payload cifrado retido (Req 7.6).
+RecurringJob.AddOrUpdate<CheckoutReconcileJob>(
+    CheckoutJobIds.ReconcileRecurringJobId,
+    CheckoutJobIds.CheckoutQueue,
+    x => x.ExecuteAsync(CancellationToken.None),
+    "*/5 * * * *"
+);
 
 
 app.Run();

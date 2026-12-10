@@ -1,0 +1,36 @@
+meta {
+  name: 01 Reenviar e-mail de primeiro acesso
+  type: http
+  seq: 1
+}
+
+post {
+  url: {{baseUrl}}/api/v1/users/resend-first-access
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{adminToken}}
+}
+
+headers {
+  Content-Type: application/json
+}
+
+body:json {
+  {
+    "email": "{{buyerEmail}}"
+  }
+}
+
+assert {
+  res.status: eq 200
+  res.body.success: eq true
+}
+
+docs {
+  Gera um novo token e enfileira um novo e-mail de primeiro acesso para a conta existente.
+  Nao cria usuario nem assinatura. Rode `00 - Autenticacao / Login admin` antes (admin pode reenviar para qualquer conta).
+  Conta inexistente retorna 404. Usuario comum so pode reenviar para a propria conta (outro alvo retorna 403).
+}

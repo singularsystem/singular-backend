@@ -1,0 +1,42 @@
+meta {
+  name: 14 Corpo maior que 1 MB (413)
+  type: http
+  seq: 14
+}
+
+post {
+  url: {{baseUrl}}/api/v1/integrations/checkout/webhook?signature={{signature}}
+  body: text
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+}
+
+body:text {
+  {{rawBody}}
+}
+
+script:pre-request {
+  const CryptoJS = require("crypto-js");
+
+  // 1.048.577 bytes: 1 byte acima do limite de 1 MB.
+  // O envelope '{"filler":"' + '"}' ocupa 13 bytes, o restante e preenchimento.
+  const filler = "a".repeat(1048577 - 13);
+  const body = '{"filler":"' + filler + '"}';
+
+  const signature = CryptoJS.HmacSHA1(body, bru.getEnvVar("webhookToken")).toString(CryptoJS.enc.Hex);
+
+  bru.setVar("rawBody", body);
+  bru.setVar("signature", signature);
+}
+
+assert {
+  res.status: eq 413
+}
+
+docs {
+  Corpo acima de 1 MB. Esperado: 413 antes de validar a assinatura, sem efeito algum.
+  Se o proxy (EasyPanel/Traefik) tiver limite menor, a resposta pode vir dele; o importante e nao ser 200.
+}

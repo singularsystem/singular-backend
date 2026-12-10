@@ -1,0 +1,36 @@
+meta {
+  name: 02 Reenvio duplicado (idempotencia)
+  type: http
+  seq: 2
+}
+
+post {
+  url: {{baseUrl}}/api/v1/integrations/checkout/webhook?signature={{lastSignature}}
+  body: text
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+}
+
+body:text {
+  {{lastSignedBody}}
+}
+
+assert {
+  res.status: eq 200
+  res.body.success: eq true
+}
+
+docs {
+  Reenvia EXATAMENTE o mesmo corpo e a mesma assinatura do request 01.
+  Rode este request varias vezes (simula os retries do Kiwify).
+
+  Esperado: 200 sempre. Nenhum efeito novo: continua 1 usuario, 1 assinatura e 1 linha em
+  ProcessedCheckoutEvents. Cada reenvio gera um registro de auditoria com Result "duplicado"
+  (somente depois que o job do request 01 terminou; antes disso o reenvio ainda pode ser "aceito"
+  e o job duplicado e descartado pela constraint UNIQUE).
+
+  Rode o request 01 antes, para existir `lastSignedBody`.
+}
