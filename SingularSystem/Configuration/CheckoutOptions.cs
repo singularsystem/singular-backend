@@ -1,18 +1,59 @@
+using System;
+using System.Collections.Generic;
+
 namespace SingularSystem.Configuration
 {
     /// <summary>
-    /// Configurações centralizadas do módulo de Checkout, Webhooks e Provisionamento Automático
-    /// (Módulo 4 — Req 1.9, 2.5, 2.7, 4.9, 5.4, 9.1, 9.5).
+    /// Configurações centralizadas do módulo de Checkout, Webhooks, Provisionamento Automático
+    /// e defesas antiabuso da garantia de 7 dias (Módulo 4 + garantia-7-dias-antiabuso).
     /// A cifragem de payloads de auditoria utiliza ASP.NET Core DataProtection (Módulo 1), sem chave manual em env.
     /// </summary>
     public sealed class CheckoutOptions
     {
         public const string SectionName = "Checkout";
 
+        public static readonly string[] DefaultCommonEmailDomains =
+        {
+            "gmail.com",
+            "hotmail.com",
+            "outlook.com",
+            "yahoo.com",
+            "yahoo.com.br",
+            "icloud.com",
+            "live.com",
+            "uol.com.br",
+            "bol.com.br",
+            "terra.com.br"
+        };
+
+        public const string DefaultSupportEmail = "singularsystemm@gmail.com";
+
         public KiwifyCheckoutOptions Kiwify { get; set; } = new();
         public CheckoutRetryOptions Retry { get; set; } = new();
         public CheckoutEmailRetryOptions EmailRetry { get; set; } = new();
         public CheckoutAlertOptions Alert { get; set; } = new();
+
+        // Garantia 7 dias e defesas antiabuso (Task 1.1)
+        public CheckoutQuotaOptions Quota { get; set; } = new();
+        public CheckoutChargebackOptions Chargeback { get; set; } = new();
+        public CheckoutSupportAlertRetryOptions SupportAlertRetry { get; set; } = new();
+        public CheckoutRetentionOptions Retention { get; set; } = new();
+
+        /// <summary>
+        /// Chave secreta HMAC-SHA256 exclusiva para cálculo do Hash_CPF (Req 3.10, 3.11).
+        /// NÃO rotacionar sem migração formal — trocar a chave invalida todos os hashes já gravados.
+        /// </summary>
+        public string? HashCpfSecret { get; set; }
+
+        /// <summary>
+        /// Domínios de e-mail comuns ignorados no alerta de reembolso em série por domínio (Req 5.10).
+        /// </summary>
+        public List<string> CommonEmailDomains { get; set; } = new(DefaultCommonEmailDomains);
+
+        /// <summary>
+        /// Endereço de e-mail do suporte que recebe avisos de compra bloqueada (Req 14.2).
+        /// </summary>
+        public string SupportEmail { get; set; } = DefaultSupportEmail;
 
         /// <summary>
         /// Override JSON opcional de mapeamento productId -> plano (ex.: {"prod-1":"Standard"} ou array de objetos).
@@ -28,6 +69,72 @@ namespace SingularSystem.Configuration
         /// URL base do frontend para composição do link /primeiro-acesso (Req 5.1).
         /// </summary>
         public string FrontendUrl { get; set; } = "https://app.singularsystem.com.br";
+
+        public IReadOnlyCollection<string> GetEffectiveCommonEmailDomains() =>
+            CommonEmailDomains is { Count: > 0 } ? CommonEmailDomains : DefaultCommonEmailDomains;
+
+        public string GetEffectiveSupportEmail() =>
+            string.IsNullOrWhiteSpace(SupportEmail) ? DefaultSupportEmail : SupportEmail.Trim();
+    }
+
+    public sealed class CheckoutQuotaOptions
+    {
+        public const string SectionName = "Checkout:Quota";
+
+        /// <summary>
+        /// Prazo de expiração em minutos de uma reserva sem desfecho (padrão 5, mínimo 1 — Req 1.22).
+        /// </summary>
+        public int ReservationTtlMinutes { get; set; } = 5;
+
+        public TimeSpan GetEffectiveReservationTtl() =>
+            TimeSpan.FromMinutes(Math.Max(1, ReservationTtlMinutes));
+    }
+
+    public sealed class CheckoutChargebackOptions
+    {
+        public const string SectionName = "Checkout:Chargeback";
+
+        /// <summary>
+        /// Controla se chargeback grava RefundRecord e conta no Bloqueio_Recompra (padrão true — Req 4.10).
+        /// Lido via IOptionsMonitor para valer sem reinício.
+        /// </summary>
+        public bool CountsForBlock { get; set; } = true;
+    }
+
+    public sealed class CheckoutSupportAlertRetryOptions
+    {
+        public const string SectionName = "Checkout:SupportAlertRetry";
+
+        /// <summary>
+        /// Máximo de tentativas para o Aviso_Suporte de compra bloqueada (padrão 5 — Req 14.5).
+        /// </summary>
+        public int Attempts { get; set; } = 5;
+
+        public int GetEffectiveAttempts() => Math.Max(1, Attempts);
+    }
+
+    public sealed class CheckoutRetentionOptions
+    {
+        public const string SectionName = "Checkout:Retention";
+
+        /// <summary>
+        /// Retenção máxima em meses corridos (padrão 12 — Req 13.1–13.3).
+        /// </summary>
+        public int MonthsToExpire { get; set; } = 12;
+
+        /// <summary>
+        /// Tamanho do lote por tipo na Rotina_Limpeza (padrão 200 — Req 13.10).
+        /// </summary>
+        public int BatchSize { get; set; } = 200;
+
+        /// <summary>
+        /// Limite de lotes por tipo por execução (padrão 50 — proteção contra loops infinitos).
+        /// </summary>
+        public int MaxBatchesPerRun { get; set; } = 50;
+
+        public int GetEffectiveMonthsToExpire() => Math.Max(1, MonthsToExpire);
+        public int GetEffectiveBatchSize() => Math.Max(1, BatchSize);
+        public int GetEffectiveMaxBatchesPerRun() => Math.Max(1, MaxBatchesPerRun);
     }
 
     public sealed class KiwifyCheckoutOptions
