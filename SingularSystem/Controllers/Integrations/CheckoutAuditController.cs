@@ -2,17 +2,22 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Security.Claims;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
+using SingularSystem.Configuration;
 using SingularSystem.Integrations.Checkout;
 using SingularSystem.Jobs;
 using SingularSystem.Models;
 using SingularSystem.Models.Entities;
 using SingularSystem.Security;
 using SingularSystem.Services;
+using SingularSystem.Services.Antifraud;
 
 namespace SingularSystem.Controllers.Integrations
 {
@@ -72,6 +77,59 @@ namespace SingularSystem.Controllers.Integrations
         DateTime TimestampUtc,
         string Summary);
 
+    public sealed record RefundSeriesAlertItemDto(
+        Guid Id,
+        string KeyType,
+        string KeyValue,
+        int RefundCount,
+        IReadOnlyList<string> ExternalOrderIds,
+        DateTime FirstRefundAtUtc,
+        DateTime LastRefundAtUtc);
+
+    public sealed record RefundAlertsPageDto(
+        int Page,
+        int PageSize,
+        int TotalCount,
+        IReadOnlyList<RefundSeriesAlertItemDto> Items);
+
+    public sealed record CreateBlockReleaseRequest(
+        string? ExternalOrderId,
+        string? Reason);
+
+    public sealed record BlockReleaseGrantItemDto(
+        Guid Id,
+        string HashCpfPrefix,
+        string ExternalOrderId,
+        string AdminUserId,
+        string Reason,
+        DateTime GrantedAtUtc);
+
+    public sealed record BlockReleaseGrantsPageDto(
+        int Page,
+        int PageSize,
+        int TotalCount,
+        IReadOnlyList<BlockReleaseGrantItemDto> Items);
+
+    public sealed record BlockedPurchaseItemDto(
+        Guid Id,
+        string ExternalOrderId,
+        string HashCpfPrefix,
+        string Status,
+        DateTime BlockedAtUtc,
+        DateTime? RefundedAtUtc,
+        DateTime? ProvisionedAtUtc,
+        string? ReleasedOrRefundedBy,
+        bool SupportAlertSent,
+        Guid? MatchedRefundRecordId,
+        string? MatchedRefundOrderId,
+        string? MatchedRefundOrigin);
+
+    public sealed record BlockedPurchasesPageDto(
+        int Page,
+        int PageSize,
+        int TotalCount,
+        IReadOnlyList<BlockedPurchaseItemDto> Items);
+
     /// <summary>
     /// Painel administrativo de auditoria de checkout (API-only — Req 8.1–8.10, 9.5, 10.2, 10.6–10.8).
     /// - Restrito estritamente à role <c>Admin</c> (<c>[Authorize(Roles = "Admin")]</c>).
@@ -99,15 +157,24 @@ namespace SingularSystem.Controllers.Integrations
         private readonly AppDbContext _db;
         private readonly ICheckoutAuditTrailService _auditTrail;
         private readonly ICheckoutJobScheduler _jobScheduler;
+        private readonly IBlockReleaseService? _blockReleaseService;
+        private readonly IOptionsMonitor<CheckoutOptions>? _optionsMonitor;
+        private readonly TimeProvider _timeProvider;
 
         public CheckoutAuditController(
             AppDbContext db,
             ICheckoutAuditTrailService auditTrail,
-            ICheckoutJobScheduler jobScheduler)
+            ICheckoutJobScheduler jobScheduler,
+            IBlockReleaseService? blockReleaseService = null,
+            IOptionsMonitor<CheckoutOptions>? optionsMonitor = null,
+            TimeProvider? timeProvider = null)
         {
             _db = db ?? throw new ArgumentNullException(nameof(db));
             _auditTrail = auditTrail ?? throw new ArgumentNullException(nameof(auditTrail));
             _jobScheduler = jobScheduler ?? throw new ArgumentNullException(nameof(jobScheduler));
+            _blockReleaseService = blockReleaseService;
+            _optionsMonitor = optionsMonitor;
+            _timeProvider = timeProvider ?? TimeProvider.System;
         }
 
         /// <summary>
@@ -722,6 +789,472 @@ namespace SingularSystem.Controllers.Integrations
                 Message = "Evento enfileirado para reprocessamento manual.",
                 Data = new { auditEventId = auditEvent.Id, jobId }
             });
+        }
+
+        // =========================================================================
+        // Endpoints Antiabuso (Garantia 7 dias — Task 12.1)
+        // Todos protegidos pelo [Authorize(Roles = "Admin")] da classe.
+        // =========================================================================
+
+        /// <summary>
+        /// Lista alertas de reembolso em série não expirados, com filtro opcional por tipo (CPF / Domínio),
+        /// ordenação por último reembolso decrescente e paginação (padrão 50, máx. 50) (Req 6.1–6.11).
+        /// </summary>
+        [HttpGet("/api/v1/admin/checkout/refund-alerts")]
+        public async Task<IActionResult> ListRefundAlerts(
+            [FromQuery] string? type = null,
+            [FromQuery] int page = 1,
+            [FromQuery] int pageSize = DefaultPageSize,
+            CancellationToken cancellationToken = default)
+        {
+            if (page < 1)
+            {
+                return BadRequest(new ApiResponse<object>
+                {
+                    Success = false,
+                    Message = "Parâmetro inválido: 'page' deve ser maior ou igual a 1.",
+                    Data = new { invalidParameter = "page" }
+                });
+            }
+
+            if (pageSize < 1 || pageSize > MaxPageSize)
+            {
+                return BadRequest(new ApiResponse<object>
+                {
+                    Success = false,
+                    Message = $"Parâmetro inválido: 'pageSize' deve estar entre 1 e {MaxPageSize}.",
+                    Data = new { invalidParameter = "pageSize" }
+                });
+            }
+
+            RefundAlertKeyType? keyTypeFilter = null;
+            if (!string.IsNullOrWhiteSpace(type))
+            {
+                var normalizedType = type.Trim().ToLowerInvariant();
+                keyTypeFilter = normalizedType switch
+                {
+                    "cpf" => RefundAlertKeyType.Cpf,
+                    "domínio" or "dominio" or "domain" => RefundAlertKeyType.Domain,
+                    _ => null
+                };
+
+                if (!keyTypeFilter.HasValue)
+                {
+                    return BadRequest(new ApiResponse<object>
+                    {
+                        Success = false,
+                        Message = $"Parâmetro inválido: 'type' ('{type}') deve ser 'CPF' ou 'Domínio'.",
+                        Data = new { invalidParameter = "type" }
+                    });
+                }
+            }
+
+            var monthsToExpire = GetMonthsToExpire();
+            var now = _timeProvider.GetUtcNow().UtcDateTime;
+
+            IQueryable<RefundSeriesAlert> query = _db.RefundSeriesAlerts.AsNoTracking();
+            if (keyTypeFilter.HasValue)
+            {
+                query = query.Where(a => a.KeyType == keyTypeFilter.Value);
+            }
+
+            var candidates = await query
+                .OrderByDescending(a => a.LastRefundAtUtc)
+                .ThenByDescending(a => a.Id)
+                .ToListAsync(cancellationToken);
+
+            var active = candidates
+                .Where(a => !RetentionPolicy.IsExpired(a.LastRefundAtUtc, now, monthsToExpire))
+                .ToList();
+
+            var totalCount = active.Count;
+            var pageItems = active
+                .Skip((page - 1) * pageSize)
+                .Take(pageSize)
+                .Select(a =>
+                {
+                    var orderIds = TryDeserializeOrderIds(a.ExternalOrderIdsJson);
+                    var displayType = a.KeyType == RefundAlertKeyType.Cpf ? "CPF" : "Domínio";
+                    var displayKey = a.KeyType == RefundAlertKeyType.Cpf
+                        ? BlockReleaseService.TruncateHashPrefix(a.KeyValue)
+                        : a.KeyValue;
+
+                    return new RefundSeriesAlertItemDto(
+                        Id: a.Id,
+                        KeyType: displayType,
+                        KeyValue: displayKey,
+                        RefundCount: a.RefundCount,
+                        ExternalOrderIds: orderIds,
+                        FirstRefundAtUtc: RetentionPolicy.NormalizeUtc(a.FirstRefundAtUtc),
+                        LastRefundAtUtc: RetentionPolicy.NormalizeUtc(a.LastRefundAtUtc));
+                })
+                .ToList();
+
+            return Ok(new ApiResponse<RefundAlertsPageDto>
+            {
+                Success = true,
+                Message = "Alertas de reembolso em série recuperados com sucesso.",
+                Data = new RefundAlertsPageDto(page, pageSize, totalCount, pageItems)
+            });
+        }
+
+        [AcceptVerbs("POST", "PUT", "PATCH", "DELETE", Route = "/api/v1/admin/checkout/refund-alerts")]
+        public IActionResult RefundAlertsMethodNotAllowed() => StatusCode(StatusCodes.Status405MethodNotAllowed);
+
+        /// <summary>
+        /// Cria ou reaproveita uma liberação de bloqueio (BlockReleaseGrant) a partir de um ExternalOrderId
+        /// e reprocessa a compra bloqueada de origem e demais pendentes do mesmo Hash_CPF (Req 9.1–9.10, 9.13).
+        /// </summary>
+        [HttpPost("/api/v1/admin/checkout/block-releases")]
+        public async Task<IActionResult> CreateBlockRelease(
+            [FromBody] CreateBlockReleaseRequest? request,
+            CancellationToken cancellationToken = default)
+        {
+            if (_blockReleaseService is null)
+            {
+                return StatusCode(StatusCodes.Status500InternalServerError, new
+                {
+                    code = BlockReleaseService.CodeReprocessFailed,
+                    message = "Serviço de liberação de bloqueio não configurado."
+                });
+            }
+
+            var adminUserId = User?.FindFirstValue(ClaimTypes.NameIdentifier) ?? "admin";
+            var result = await _blockReleaseService.CreateAsync(
+                request?.ExternalOrderId,
+                request?.Reason,
+                adminUserId,
+                cancellationToken);
+
+            return result.Status switch
+            {
+                BlockReleaseStatus.InvalidInput => BadRequest(new ApiResponse<object>
+                {
+                    Success = false,
+                    Message = result.Message ?? "Parâmetro inválido.",
+                    Data = new { invalidParameter = result.InvalidParameter }
+                }),
+                BlockReleaseStatus.NotFound => NotFound(new ApiResponse<object>
+                {
+                    Success = false,
+                    Message = result.Message ?? "Compra bloqueada não encontrada."
+                }),
+                BlockReleaseStatus.RefundedConflict => Conflict(new
+                {
+                    code = result.ErrorCode,
+                    message = result.Message,
+                    grantId = result.GrantId
+                }),
+                BlockReleaseStatus.ReprocessFailed => StatusCode(StatusCodes.Status500InternalServerError, new
+                {
+                    code = result.ErrorCode,
+                    message = result.Message,
+                    grantId = result.GrantId
+                }),
+                BlockReleaseStatus.Created => StatusCode(StatusCodes.Status201Created, new
+                {
+                    grantId = result.GrantId,
+                    grantedAtUtc = result.GrantedAtUtc,
+                    hashCpfPrefix = result.HashCpfPrefix,
+                    reprocessed = result.Reprocessed
+                }),
+                _ => Ok(new
+                {
+                    grantId = result.GrantId,
+                    grantedAtUtc = result.GrantedAtUtc,
+                    hashCpfPrefix = result.HashCpfPrefix,
+                    reprocessed = result.Reprocessed
+                })
+            };
+        }
+
+        /// <summary>
+        /// Lista liberações de bloqueio não expiradas, truncando o Hash_CPF em 8 caracteres (Req 9.11).
+        /// </summary>
+        [HttpGet("/api/v1/admin/checkout/block-releases")]
+        public async Task<IActionResult> ListBlockReleases(
+            [FromQuery] int page = 1,
+            [FromQuery] int pageSize = DefaultPageSize,
+            CancellationToken cancellationToken = default)
+        {
+            if (page < 1)
+            {
+                return BadRequest(new ApiResponse<object>
+                {
+                    Success = false,
+                    Message = "Parâmetro inválido: 'page' deve ser maior ou igual a 1.",
+                    Data = new { invalidParameter = "page" }
+                });
+            }
+
+            if (pageSize < 1 || pageSize > MaxPageSize)
+            {
+                return BadRequest(new ApiResponse<object>
+                {
+                    Success = false,
+                    Message = $"Parâmetro inválido: 'pageSize' deve estar entre 1 e {MaxPageSize}.",
+                    Data = new { invalidParameter = "pageSize" }
+                });
+            }
+
+            var monthsToExpire = GetMonthsToExpire();
+            var now = _timeProvider.GetUtcNow().UtcDateTime;
+
+            var allGrants = await _db.BlockReleaseGrants
+                .AsNoTracking()
+                .OrderByDescending(g => g.GrantedAtUtc)
+                .ThenByDescending(g => g.Id)
+                .ToListAsync(cancellationToken);
+
+            var active = allGrants
+                .Where(g => !RetentionPolicy.IsExpired(g.GrantedAtUtc, now, monthsToExpire))
+                .ToList();
+
+            var totalCount = active.Count;
+            var items = active
+                .Skip((page - 1) * pageSize)
+                .Take(pageSize)
+                .Select(g => new BlockReleaseGrantItemDto(
+                    Id: g.Id,
+                    HashCpfPrefix: BlockReleaseService.TruncateHashPrefix(g.HashCpf),
+                    ExternalOrderId: g.ExternalOrderId,
+                    AdminUserId: g.AdminUserId,
+                    Reason: g.Reason,
+                    GrantedAtUtc: RetentionPolicy.NormalizeUtc(g.GrantedAtUtc)))
+                .ToList();
+
+            return Ok(new ApiResponse<BlockReleaseGrantsPageDto>
+            {
+                Success = true,
+                Message = "Liberações de bloqueio recuperadas com sucesso.",
+                Data = new BlockReleaseGrantsPageDto(page, pageSize, totalCount, items)
+            });
+        }
+
+        [AcceptVerbs("PUT", "PATCH", "DELETE", Route = "/api/v1/admin/checkout/block-releases")]
+        public IActionResult BlockReleasesMethodNotAllowed() => StatusCode(StatusCodes.Status405MethodNotAllowed);
+
+        /// <summary>
+        /// Lista compras bloqueadas não expiradas com filtro opcional por situação (pendente / concluida / devolvida / provisionada),
+        /// expondo no máximo os 8 primeiros caracteres do Hash_CPF (Req 8.4, 8.5).
+        /// </summary>
+        [HttpGet("/api/v1/admin/checkout/blocked-purchases")]
+        public async Task<IActionResult> ListBlockedPurchases(
+            [FromQuery] string? status = null,
+            [FromQuery] int page = 1,
+            [FromQuery] int pageSize = DefaultPageSize,
+            CancellationToken cancellationToken = default)
+        {
+            if (page < 1)
+            {
+                return BadRequest(new ApiResponse<object>
+                {
+                    Success = false,
+                    Message = "Parâmetro inválido: 'page' deve ser maior ou igual a 1.",
+                    Data = new { invalidParameter = "page" }
+                });
+            }
+
+            if (pageSize < 1 || pageSize > MaxPageSize)
+            {
+                return BadRequest(new ApiResponse<object>
+                {
+                    Success = false,
+                    Message = $"Parâmetro inválido: 'pageSize' deve estar entre 1 e {MaxPageSize}.",
+                    Data = new { invalidParameter = "pageSize" }
+                });
+            }
+
+            string? normalizedStatus = null;
+            if (!string.IsNullOrWhiteSpace(status))
+            {
+                normalizedStatus = status.Trim().ToLowerInvariant();
+                if (normalizedStatus is not ("pendente" or "concluida" or "concluída" or "devolvida" or "provisionada"))
+                {
+                    return BadRequest(new ApiResponse<object>
+                    {
+                        Success = false,
+                        Message = $"Parâmetro inválido: 'status' ('{status}') não reconhecido.",
+                        Data = new { invalidParameter = "status" }
+                    });
+                }
+
+                if (normalizedStatus == "concluída")
+                {
+                    normalizedStatus = "concluida";
+                }
+            }
+
+            var monthsToExpire = GetMonthsToExpire();
+            var now = _timeProvider.GetUtcNow().UtcDateTime;
+
+            var allBlocked = await _db.BlockedPurchases
+                .AsNoTracking()
+                .OrderByDescending(b => b.BlockedAtUtc)
+                .ThenByDescending(b => b.Id)
+                .ToListAsync(cancellationToken);
+
+            var filtered = allBlocked
+                .Where(b => !RetentionPolicy.IsExpired(b.BlockedAtUtc, now, monthsToExpire))
+                .Where(b => normalizedStatus switch
+                {
+                    "pendente" => !b.RefundedAtUtc.HasValue && !b.ProvisionedAtUtc.HasValue,
+                    "devolvida" => b.RefundedAtUtc.HasValue,
+                    "provisionada" => b.ProvisionedAtUtc.HasValue,
+                    "concluida" => b.RefundedAtUtc.HasValue || b.ProvisionedAtUtc.HasValue,
+                    _ => true
+                })
+                .ToList();
+
+            var totalCount = filtered.Count;
+            var slice = filtered.Skip((page - 1) * pageSize).Take(pageSize).ToList();
+
+            var refundIds = slice
+                .Where(b => b.MatchedRefundRecordId.HasValue)
+                .Select(b => b.MatchedRefundRecordId!.Value)
+                .Distinct()
+                .ToList();
+
+            var refundsMap = refundIds.Count == 0
+                ? new Dictionary<Guid, RefundRecord>()
+                : await _db.RefundRecords
+                    .AsNoTracking()
+                    .Where(r => refundIds.Contains(r.Id))
+                    .ToDictionaryAsync(r => r.Id, cancellationToken);
+
+            var items = slice.Select(b =>
+            {
+                refundsMap.TryGetValue(b.MatchedRefundRecordId ?? Guid.Empty, out var matchedRefund);
+                var itemStatus = b.ProvisionedAtUtc.HasValue
+                    ? "provisionada"
+                    : b.RefundedAtUtc.HasValue
+                        ? "devolvida"
+                        : "pendente";
+
+                return new BlockedPurchaseItemDto(
+                    Id: b.Id,
+                    ExternalOrderId: b.ExternalOrderId,
+                    HashCpfPrefix: BlockReleaseService.TruncateHashPrefix(b.HashCpf),
+                    Status: itemStatus,
+                    BlockedAtUtc: RetentionPolicy.NormalizeUtc(b.BlockedAtUtc),
+                    RefundedAtUtc: b.RefundedAtUtc.HasValue ? RetentionPolicy.NormalizeUtc(b.RefundedAtUtc.Value) : null,
+                    ProvisionedAtUtc: b.ProvisionedAtUtc.HasValue ? RetentionPolicy.NormalizeUtc(b.ProvisionedAtUtc.Value) : null,
+                    ReleasedOrRefundedBy: b.ReleasedOrRefundedBy,
+                    SupportAlertSent: b.SupportAlertSent,
+                    MatchedRefundRecordId: b.MatchedRefundRecordId,
+                    MatchedRefundOrderId: matchedRefund?.ExternalOrderId,
+                    MatchedRefundOrigin: matchedRefund?.Origin.ToString());
+            }).ToList();
+
+            return Ok(new ApiResponse<BlockedPurchasesPageDto>
+            {
+                Success = true,
+                Message = "Compras bloqueadas recuperadas com sucesso.",
+                Data = new BlockedPurchasesPageDto(page, pageSize, totalCount, items)
+            });
+        }
+
+        [AcceptVerbs("POST", "PUT", "PATCH", "DELETE", Route = "/api/v1/admin/checkout/blocked-purchases")]
+        public IActionResult BlockedPurchasesMethodNotAllowed() => StatusCode(StatusCodes.Status405MethodNotAllowed);
+
+        /// <summary>
+        /// Fallback manual para marcar uma Compra_Bloqueada como devolvida pelo Admin (Req 8.5).
+        /// Idempotente: se já marcada como devolvida, preserva data e ator originais.
+        /// </summary>
+        [HttpPost("/api/v1/admin/checkout/blocked-purchases/{externalOrderId}/mark-refunded")]
+        public async Task<IActionResult> MarkBlockedPurchaseRefunded(
+            string externalOrderId,
+            CancellationToken cancellationToken = default)
+        {
+            if (string.IsNullOrWhiteSpace(externalOrderId))
+            {
+                return BadRequest(new ApiResponse<object>
+                {
+                    Success = false,
+                    Message = "Parâmetro inválido: 'externalOrderId' é obrigatório.",
+                    Data = new { invalidParameter = "externalOrderId" }
+                });
+            }
+
+            var normalizedOrderId = externalOrderId.Trim();
+            var blocked = await _db.BlockedPurchases
+                .FirstOrDefaultAsync(b => b.ExternalOrderId == normalizedOrderId, cancellationToken);
+
+            if (blocked is null)
+            {
+                return NotFound(new ApiResponse<object>
+                {
+                    Success = false,
+                    Message = "Compra bloqueada não encontrada."
+                });
+            }
+
+            if (blocked.ProvisionedAtUtc.HasValue)
+            {
+                return Conflict(new ApiResponse<object>
+                {
+                    Success = false,
+                    Message = "A compra bloqueada já foi provisionada e não pode ser marcada como devolvida manualmente."
+                });
+            }
+
+            var adminId = User?.FindFirstValue(ClaimTypes.NameIdentifier) ?? "admin";
+            var now = _timeProvider.GetUtcNow().UtcDateTime;
+
+            if (!blocked.RefundedAtUtc.HasValue)
+            {
+                blocked.RefundedAtUtc = now;
+                blocked.ReleasedOrRefundedBy = adminId;
+                blocked.UpdatedAtUtc = now;
+                await _db.SaveChangesAsync(cancellationToken);
+
+                Guid? actorGuid = Guid.TryParse(adminId, out var parsedAdmin) ? parsedAdmin : null;
+                await _auditTrail.RecordDiagnosticAsync(
+                    category: BlockedPurchaseReleaseHandler.CategoryBlockedPurchaseRefunded,
+                    externalOrderId: blocked.ExternalOrderId,
+                    auditEventId: blocked.CheckoutAuditEventId,
+                    action: "ManualMarkRefunded",
+                    status: "marked_refunded_manual",
+                    message: $"Compra bloqueada marcada manualmente como devolvida por {adminId}.",
+                    logLevel: "Info",
+                    actorUserId: actorGuid,
+                    cancellationToken: cancellationToken);
+            }
+
+            return Ok(new ApiResponse<object>
+            {
+                Success = true,
+                Message = "Compra bloqueada marcada como devolvida.",
+                Data = new
+                {
+                    externalOrderId = blocked.ExternalOrderId,
+                    refundedAtUtc = blocked.RefundedAtUtc,
+                    releasedOrRefundedBy = blocked.ReleasedOrRefundedBy
+                }
+            });
+        }
+
+        [AcceptVerbs("GET", "PUT", "PATCH", "DELETE", Route = "/api/v1/admin/checkout/blocked-purchases/{externalOrderId}/mark-refunded")]
+        public IActionResult MarkBlockedPurchaseRefundedMethodNotAllowed() => StatusCode(StatusCodes.Status405MethodNotAllowed);
+
+        private int GetMonthsToExpire() =>
+            Math.Max(1, _optionsMonitor?.CurrentValue?.Retention?.MonthsToExpire ?? RetentionPolicy.DefaultMonthsToExpire);
+
+        private static IReadOnlyList<string> TryDeserializeOrderIds(string? json)
+        {
+            if (string.IsNullOrWhiteSpace(json))
+            {
+                return Array.Empty<string>();
+            }
+
+            try
+            {
+                return JsonSerializer.Deserialize<List<string>>(json) ?? new List<string>();
+            }
+            catch
+            {
+                return Array.Empty<string>();
+            }
         }
     }
 }
