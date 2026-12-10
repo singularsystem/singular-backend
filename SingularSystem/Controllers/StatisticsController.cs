@@ -1,4 +1,7 @@
-﻿using SingularSystem.Domain.Tenancy;
+﻿using SingularSystem.Authorization;
+using SingularSystem.Domain.Statistics;
+using SingularSystem.Domain.Tenancy;
+using SingularSystem.Services;
 using SingularSystem.DTOs.Reports;
 using SingularSystem.DTOs.Statistics;
 using SingularSystem.Extensions;
@@ -25,13 +28,23 @@ namespace SingularSystem.Controllers
         private readonly UserManager<ApplicationUser> _userManager;
         private readonly ILogger<StatisticsController> _logger;
         private readonly ITenantContext _tenantContext;
+        private readonly IDashboardStatisticsPolicy _dashboardPolicy;
+        private readonly IDashboardTenantReader _tenantReader;
 
-        public StatisticsController(AppDbContext appDbContext, ILogger<StatisticsController> logger, UserManager<ApplicationUser> userManager, ITenantContext tenantContext)
+        public StatisticsController(
+            AppDbContext appDbContext,
+            ILogger<StatisticsController> logger,
+            UserManager<ApplicationUser> userManager,
+            ITenantContext tenantContext,
+            IDashboardStatisticsPolicy dashboardPolicy,
+            IDashboardTenantReader tenantReader)
         {
             _appDbContext = appDbContext;
             _userManager = userManager;
             _logger = logger;
             _tenantContext = tenantContext;
+            _dashboardPolicy = dashboardPolicy;
+            _tenantReader = tenantReader;
         }
 
         private int CalculateAge(DateTime birthDate)
@@ -47,6 +60,9 @@ namespace SingularSystem.Controllers
         {
             try
             {
+                var access = _dashboardPolicy.Resolve(_tenantContext);
+                filter = DashboardFilterScope.Apply(filter, access);
+
                 var referenceDate = DateTime.Now;
                 int? targetYear = filter.Year;
                 int? targetMonth = filter.Month;
@@ -80,17 +96,23 @@ namespace SingularSystem.Controllers
                            .Select(m => new DateTime(1, m, 1).ToString("MMMM", new CultureInfo("pt-BR")))
                            .ToList();
 
-                var schools = await _appDbContext.Schools.ToListAsync();
+                var schools = access.IncludeGeographicFields
+                    ? await _appDbContext.Schools.ToListAsync()
+                    : new List<School>();
                 var students = await _appDbContext.Students.Include(s => s.School).Where(s => s.IsActive).ToListAsync();
-                var reports = await _appDbContext.Reports
-                    .AsSplitQuery()
-                    .Include(s => s.Student).ThenInclude(s => s!.School)
-                    .Include(r => r.SocialWorkerReport)
-                    .Include(r => r.PsychologistReport).ThenInclude(pr => pr!.PsychologistQuestionnaire)
-                    .Include(r => r.PsychopedagogueReport).ThenInclude(p => p!.PsychopedagogueQuestionnaire).ThenInclude(q => q.TypeOfDisability)
-                    .Include(r => r.PsychopedagogueReport).ThenInclude(p => p!.PsychopedagogueQuestionnaire).ThenInclude(q => q.TypeOfDisorder)
-                    .ToListAsync();
-                var municipalityTargets = await _appDbContext.MunicipalityStudentTargets.ToListAsync();
+                var reports = access.IncludeReportFields
+                    ? await _appDbContext.Reports
+                        .AsSplitQuery()
+                        .Include(s => s.Student).ThenInclude(s => s!.School)
+                        .Include(r => r.SocialWorkerReport)
+                        .Include(r => r.PsychologistReport).ThenInclude(pr => pr!.PsychologistQuestionnaire)
+                        .Include(r => r.PsychopedagogueReport).ThenInclude(p => p!.PsychopedagogueQuestionnaire).ThenInclude(q => q.TypeOfDisability)
+                        .Include(r => r.PsychopedagogueReport).ThenInclude(p => p!.PsychopedagogueQuestionnaire).ThenInclude(q => q.TypeOfDisorder)
+                        .ToListAsync()
+                    : new List<Report>();
+                var municipalityTargets = access.IncludeGeographicFields
+                    ? await _appDbContext.MunicipalityStudentTargets.ToListAsync()
+                    : new List<MunicipalityStudentTarget>();
                 var paees = await _appDbContext.PAEEs.Include(s => s.Student).Include(s => s.Student!.School).ToListAsync();
                 var peis = await _appDbContext.PEIs.Include(s => s.Student).Include(s => s.Student!.School).ToListAsync();
                 var regularTeacherScreenings = await _appDbContext.RegularTeacherScreenings.Include(s => s.Student).Include(s => s.Student!.School).ToListAsync();
@@ -511,59 +533,71 @@ namespace SingularSystem.Controllers
                     }
                 }
 
-                var numberOfStudentsPerSchool = students.Where(s => s.School != null)
+                Dictionary<string, int>? numberOfStudentsPerSchool = null;
+                Dictionary<string, int>? numberOfStudentsPerCity = null;
+                Dictionary<string, int>? numberOfConfiguredTotalStudentsPerCity = null;
+                int? totalConfiguredStudentsAcrossCities = null;
+                int? selectedCityRegisteredStudents = null;
+                int? selectedCityConfiguredStudents = null;
+                double? selectedCityCoveragePercentage = null;
+
+                if (access.IncludeGeographicFields)
+                {
+                    numberOfStudentsPerSchool = students.Where(s => s.School != null)
                                                         .GroupBy(s => s.School!.Name)
                                                         .ToDictionary(
                                                             g => g.Key,
                                                             g => g.Count()
                                                         );
 
-                var numberOfStudentsPerCity = students.Where(s => s.School != null)
-                                                        .GroupBy(s => s.School!.City)
-                                                        .ToDictionary(
-                                                            g => g.Key,
-                                                            g => g.Count()
-                                                        );
+                    numberOfStudentsPerCity = students.Where(s => s.School != null)
+                                                      .GroupBy(s => s.School!.City)
+                                                      .ToDictionary(
+                                                          g => g.Key,
+                                                          g => g.Count()
+                                                      );
 
-                var numberOfConfiguredTotalStudentsPerCity = municipalityTargets
-                    .GroupBy(m => $"{m.City} - {m.State}")
-                    .ToDictionary(
-                        g => g.Key,
-                        g => g.OrderByDescending(x => x.UpdatedAt ?? x.CreatedAt).First().TotalStudents
-                    );
+                    numberOfConfiguredTotalStudentsPerCity = municipalityTargets
+                        .GroupBy(m => $"{m.City} - {m.State}")
+                        .ToDictionary(
+                            g => g.Key,
+                            g => g.OrderByDescending(x => x.UpdatedAt ?? x.CreatedAt).First().TotalStudents
+                        );
 
-                var totalConfiguredStudentsAcrossCities = numberOfConfiguredTotalStudentsPerCity.Values.Sum();
+                    totalConfiguredStudentsAcrossCities = numberOfConfiguredTotalStudentsPerCity.Values.Sum();
 
-                var selectedCityRegisteredStudents = 0;
-                var selectedCityConfiguredStudents = 0;
+                    var selectedRegistered = 0;
+                    var selectedConfigured = 0;
 
-                if (!string.IsNullOrWhiteSpace(filter.City))
-                {
-                    var selectedState = filter.State;
-
-                    if (string.IsNullOrWhiteSpace(selectedState))
+                    if (!string.IsNullOrWhiteSpace(filter.City))
                     {
-                        selectedState = schools.FirstOrDefault(s =>
-                            s.City.Equals(filter.City, StringComparison.OrdinalIgnoreCase))?.State;
+                        var selectedState = filter.State;
+
+                        if (string.IsNullOrWhiteSpace(selectedState))
+                        {
+                            selectedState = schools.FirstOrDefault(s =>
+                                s.City.Equals(filter.City, StringComparison.OrdinalIgnoreCase))?.State;
+                        }
+
+                        selectedRegistered = students.Count(s =>
+                            s.School != null &&
+                            s.School.City.Equals(filter.City, StringComparison.OrdinalIgnoreCase) &&
+                            (string.IsNullOrWhiteSpace(selectedState) ||
+                             s.School.State.Equals(selectedState, StringComparison.OrdinalIgnoreCase)));
+
+                        if (!string.IsNullOrWhiteSpace(selectedState))
+                        {
+                            var selectedCityKey = $"{filter.City} - {selectedState}";
+                            numberOfConfiguredTotalStudentsPerCity.TryGetValue(selectedCityKey, out selectedConfigured);
+                        }
                     }
 
-                    selectedCityRegisteredStudents = students.Count(s =>
-                        s.School != null &&
-                        s.School.City.Equals(filter.City, StringComparison.OrdinalIgnoreCase) &&
-                        (string.IsNullOrWhiteSpace(selectedState) ||
-                         s.School.State.Equals(selectedState, StringComparison.OrdinalIgnoreCase)));
-
-                    if (!string.IsNullOrWhiteSpace(selectedState))
-                    {
-                        var selectedCityKey = $"{filter.City} - {selectedState}";
-                        numberOfConfiguredTotalStudentsPerCity.TryGetValue(selectedCityKey, out selectedCityConfiguredStudents);
-                    }
+                    selectedCityRegisteredStudents = selectedRegistered;
+                    selectedCityConfiguredStudents = selectedConfigured;
+                    selectedCityCoveragePercentage = selectedConfigured > 0
+                        ? Math.Round((double)selectedRegistered / selectedConfigured * 100, 2)
+                        : 0;
                 }
-
-                var selectedCityCoveragePercentage = selectedCityConfiguredStudents > 0
-                    ? Math.Round((double)selectedCityRegisteredStudents / selectedCityConfiguredStudents * 100, 2)
-                    : 0;
-
 
                 var reportsCount = reports.Count();
                 var reportsLast30DaysCount = reports.Count(r => r.CreatedAt >= referenceDate.AddDays(-30) && r.CreatedAt <= referenceDate);
@@ -750,24 +784,28 @@ namespace SingularSystem.Controllers
                     }
                 }
 
-                var numberOfReportsPerMonth = reports
-                    .Where(r => r.CreatedAt.Year == currentYear)
-                    .GroupBy(r => r.CreatedAt.Month)
-                    .Select(g => new
-                    {
-                        Month = g.Key,
-                        Count = g.Count()
-                    })
-                    .ToDictionary(
-                        g => new DateTime(currentYear, g.Month, 1).ToString("MMMM", new CultureInfo("pt-BR")),
-                        g => g.Count
-                    );
-
-                foreach (var month in fullMonths)
+                Dictionary<string, int>? numberOfReportsPerMonth = null;
+                if (access.IncludeReportFields)
                 {
-                    if (!numberOfReportsPerMonth.ContainsKey(month))
+                    numberOfReportsPerMonth = reports
+                        .Where(r => r.CreatedAt.Year == currentYear)
+                        .GroupBy(r => r.CreatedAt.Month)
+                        .Select(g => new
+                        {
+                            Month = g.Key,
+                            Count = g.Count()
+                        })
+                        .ToDictionary(
+                            g => new DateTime(currentYear, g.Month, 1).ToString("MMMM", new CultureInfo("pt-BR")),
+                            g => g.Count
+                        );
+
+                    foreach (var month in fullMonths)
                     {
-                        numberOfReportsPerMonth[month] = 0;
+                        if (!numberOfReportsPerMonth.ContainsKey(month))
+                        {
+                            numberOfReportsPerMonth[month] = 0;
+                        }
                     }
                 }
 
@@ -818,69 +856,110 @@ namespace SingularSystem.Controllers
                     }
                 }
 
-                var roles = new[] { "SocialWork", "Psychologist", "Psychopedagogue" };
-                var numberOfProfessionalsPerArea = new Dictionary<string, int>();
+                Dictionary<string, int>? numberOfProfessionalsPerArea = null;
+                bool hasPsychologist = false;
+                bool hasPsychopedagogue = false;
+                bool hasSocialWork = false;
+                List<ReportResponse>? reportsListResponse = null;
 
-                foreach (var role in roles)
+                if (access.IncludeReportFields)
                 {
-                    string roleString = "";
-                    var usersInRole = await _userManager.GetUsersInRoleAsync(role);
-
-                    if (role == "SocialWork") roleString = "Assistente Social";
-                    if (role == "Psychologist") roleString = "Psicólogo(a)";
-                    if (role == "Psychopedagogue") roleString = "Psicopedagogo(a)";
-
-                    var filteredUsers = usersInRole.Where(user =>
-                        (!_tenantContext.IsPrivatePlan || user.TenantId == _tenantContext.TenantId) &&
-                        (string.IsNullOrEmpty(filter.Sex) || user.Sex.GetDisplayName() == filter.Sex) &&
-                        (string.IsNullOrEmpty(filter.State) || Helpers.StateMatches(user.State, filter.State)) &&
-                        (string.IsNullOrEmpty(filter.City) || Helpers.CityMatches(user.City, filter.City))
-                    ).ToList();
-
-                    numberOfProfessionalsPerArea[roleString] = filteredUsers.Count;
-                }
-
-                var reportsList = reports.OrderByDescending(r => r.CreatedAt).Take(5).ToList();
-                var reportsListResponse = new List<ReportResponse>();
-
-                foreach (var rep in reportsList)
-                {
-                    var responseRep = new ReportResponse()
+                    if (access.RestrictToTenantAreas && !string.IsNullOrWhiteSpace(_tenantContext.TenantId))
                     {
-                        ID = rep.ID,
-                        Status = rep.ReportStatus.GetDisplayName() ?? "",
-                        Student = StudentMapper.ToSummaryResponse(rep.Student!),
-                        CreatedAt = rep.CreatedAt,
-                        UpdatedAt = rep.UpdatedAt,
-                    };
-                    reportsListResponse.Add(responseRep);
+                        var activeAreas = await _tenantReader.GetActiveAreaCountsAsync(_tenantContext.TenantId!, filter.Sex);
+                        hasPsychologist = activeAreas.ContainsKey(ProfessionalArea.Psychologist);
+                        hasPsychopedagogue = activeAreas.ContainsKey(ProfessionalArea.Psychopedagogue);
+                        hasSocialWork = activeAreas.ContainsKey(ProfessionalArea.SocialWork);
+
+                        numberOfProfessionalsPerArea = new Dictionary<string, int>();
+                        if (activeAreas.TryGetValue(ProfessionalArea.SocialWork, out var swCount))
+                        {
+                            numberOfProfessionalsPerArea["Assistente Social"] = swCount;
+                        }
+                        if (activeAreas.TryGetValue(ProfessionalArea.Psychologist, out var psychCount))
+                        {
+                            numberOfProfessionalsPerArea["Psicólogo(a)"] = psychCount;
+                        }
+                        if (activeAreas.TryGetValue(ProfessionalArea.Psychopedagogue, out var ppCount))
+                        {
+                            numberOfProfessionalsPerArea["Psicopedagogo(a)"] = ppCount;
+                        }
+                    }
+                    else
+                    {
+                        hasPsychologist = true;
+                        hasPsychopedagogue = true;
+                        hasSocialWork = true;
+
+                        var roles = new[] { "SocialWork", "Psychologist", "Psychopedagogue" };
+                        numberOfProfessionalsPerArea = new Dictionary<string, int>();
+
+                        foreach (var role in roles)
+                        {
+                            string roleString = "";
+                            var usersInRole = await _userManager.GetUsersInRoleAsync(role);
+
+                            if (role == "SocialWork") roleString = "Assistente Social";
+                            if (role == "Psychologist") roleString = "Psicólogo(a)";
+                            if (role == "Psychopedagogue") roleString = "Psicopedagogo(a)";
+
+                            var filteredUsers = usersInRole.Where(u =>
+                                (!_tenantContext.IsPrivatePlan || u.TenantId == _tenantContext.TenantId) &&
+                                (string.IsNullOrEmpty(filter.Sex) || u.Sex.GetDisplayName() == filter.Sex) &&
+                                (string.IsNullOrEmpty(filter.State) || Helpers.StateMatches(u.State, filter.State)) &&
+                                (string.IsNullOrEmpty(filter.City) || Helpers.CityMatches(u.City, filter.City))
+                            ).ToList();
+
+                            numberOfProfessionalsPerArea[roleString] = filteredUsers.Count;
+                        }
+                    }
+
+                    var reportsList = reports.OrderByDescending(r => r.CreatedAt).Take(5).ToList();
+                    reportsListResponse = new List<ReportResponse>();
+
+                    foreach (var rep in reportsList)
+                    {
+                        var responseRep = new ReportResponse()
+                        {
+                            ID = rep.ID,
+                            Status = rep.ReportStatus.GetDisplayName() ?? "",
+                            Student = StudentMapper.ToSummaryResponse(rep.Student!),
+                            CreatedAt = rep.CreatedAt,
+                            UpdatedAt = rep.UpdatedAt,
+                        };
+                        reportsListResponse.Add(responseRep);
+                    }
                 }
+
+                string? tenantOwnerName = _tenantContext.IsPrivatePlan && !string.IsNullOrWhiteSpace(_tenantContext.TenantId)
+                    ? await _tenantReader.GetOwnerFullNameAsync(_tenantContext.TenantId!)
+                    : null;
 
                 var response = new DashboardSummaryResponse()
                 {
                     TotalStudents = studentsCount,
-                    TotalReports = reportsCount,
+                    TotalReports = access.IncludeReportFields ? reportsCount : null,
                     TotalPAEEs = paeesCount,
-                    TotalSchools = schoolsCount,
+                    TotalSchools = access.IncludeGeographicFields ? schoolsCount : null,
                     TotalPEIsCompleted = peisCompletedCount,
                     TotalPAEEsCompleted = paeesCompletedCount,
                     TotalCaseStudies = caseStudyCount,
                     TotalCaseStudiesCompleted = caseStudyCompletedCount,
                     TotalProcessesInProgress = totalProcessesInProgress,
-                    TotalBiopsychosocialReportsCompleted = reportsCompletedCount,
-                    TotalBiopsychosocialReportsInProgress = reportsInProgressCount,
-                    TotalBiopsychosocialReportsPendingSignature = reportsPendingSignatureCount,
-                    PsychologistFinished = psychologistFinishedCount,
-                    PsychologistInProgress = psychologistInProgressCount,
-                    PsychologistSigned = psychologistSignedCount,
-                    PsychopedagogueFinished = psychopedagogueFinishedCount,
-                    PsychopedagogueInProgress = psychopedagogueInProgressCount,
-                    PsychopedagogueSigned = psychopedagogueSignedCount,
-                    SocialWorkerFinished = socialWorkerFinishedCount,
-                    SocialWorkerInProgress = socialWorkerInProgressCount,
-                    SocialWorkerSigned = socialWorkerSignedCount,
+                    TotalBiopsychosocialReportsCompleted = access.IncludeReportFields ? reportsCompletedCount : null,
+                    TotalBiopsychosocialReportsInProgress = access.IncludeReportFields ? reportsInProgressCount : null,
+                    TotalBiopsychosocialReportsPendingSignature = access.IncludeReportFields ? reportsPendingSignatureCount : null,
+                    PsychologistFinished = access.IncludeReportFields && hasPsychologist ? psychologistFinishedCount : null,
+                    PsychologistInProgress = access.IncludeReportFields && hasPsychologist ? psychologistInProgressCount : null,
+                    PsychologistSigned = access.IncludeReportFields && hasPsychologist ? psychologistSignedCount : null,
+                    PsychopedagogueFinished = access.IncludeReportFields && hasPsychopedagogue ? psychopedagogueFinishedCount : null,
+                    PsychopedagogueInProgress = access.IncludeReportFields && hasPsychopedagogue ? psychopedagogueInProgressCount : null,
+                    PsychopedagogueSigned = access.IncludeReportFields && hasPsychopedagogue ? psychopedagogueSignedCount : null,
+                    SocialWorkerFinished = access.IncludeReportFields && hasSocialWork ? socialWorkerFinishedCount : null,
+                    SocialWorkerInProgress = access.IncludeReportFields && hasSocialWork ? socialWorkerInProgressCount : null,
+                    SocialWorkerSigned = access.IncludeReportFields && hasSocialWork ? socialWorkerSignedCount : null,
                     TotalStudentsLastMonth = studentsLastMonthCount,
-                    TotalReportsLast30Days = reportsLast30DaysCount,
+                    TotalReportsLast30Days = access.IncludeReportFields ? reportsLast30DaysCount : null,
                     TotalPAEEsLast30Days = paeesCompletedLast30DaysCount,
                     TotalPEIsLast30Days = peisCompletedLast30DaysCount,
                     DistributionPerGenre = distributionPerGenre,
@@ -898,7 +977,8 @@ namespace SingularSystem.Controllers
                     SelectedCityRegisteredStudents = selectedCityRegisteredStudents,
                     SelectedCityConfiguredStudents = selectedCityConfiguredStudents,
                     SelectedCityCoveragePercentage = selectedCityCoveragePercentage,
-                    Reports = reportsListResponse
+                    Reports = reportsListResponse,
+                    TenantOwnerName = tenantOwnerName
                 };
 
                 return Ok(new ApiResponse<DashboardSummaryResponse>()
@@ -920,6 +1000,7 @@ namespace SingularSystem.Controllers
         }
 
         [HttpPost("municipality-total")]
+        [PlanFeatureAuthorize("Publico")]
         public async Task<IActionResult> UpsertMunicipalityTotal([FromBody] MunicipalityStudentTargetRequest request)
         {
             try
@@ -1031,6 +1112,9 @@ namespace SingularSystem.Controllers
         [HttpGet("statistics")]
         public async Task<IActionResult> GetStatisticsSummary([FromQuery] StatisticFilter filter)
         {
+            var access = _dashboardPolicy.Resolve(_tenantContext);
+            filter = DashboardFilterScope.Apply(filter, access);
+
             var currentYear = DateTime.Now.Year;
             var fullMonths = Enumerable.Range(1, 12)
                        .Select(m => new DateTime(1, m, 1).ToString("MMMM", new CultureInfo("pt-BR")))
@@ -1122,57 +1206,16 @@ namespace SingularSystem.Controllers
 
             var studentsLastMonthCount = students.Count(s => s.CreatedAt >= firstDayOfLastMonth && s.CreatedAt <= lastDayOfLastMonth);
 
-            var totalCities = _tenantContext.IsPrivatePlan
-                ? 0
-                : await _appDbContext.Schools.Select(s => s.City).Distinct().CountAsync();
-            var totalCitiesThisMonth = _tenantContext.IsPrivatePlan
-                ? 0
-                : await _appDbContext.Schools
+            int? totalCities = access.IncludeGeographicFields
+                ? await _appDbContext.Schools.Select(s => s.City).Distinct().CountAsync()
+                : null;
+            int? totalCitiesThisMonth = access.IncludeGeographicFields
+                ? await _appDbContext.Schools
                     .Where(s => s.CreatedAt >= firstDayOfThisMonth && s.CreatedAt <= today)
-                    .Select(s => s.City).Distinct().CountAsync();
+                    .Select(s => s.City).Distinct().CountAsync()
+                : null;
 
             var filteredStudentIds = students.Select(s => s.ID).ToList();
-
-            var filteredReportsQuery = _appDbContext.Reports
-                .AsSplitQuery()
-                .Include(p => p.PsychopedagogueReport)
-                    .ThenInclude(pr => pr!.PsychopedagogueQuestionnaire)
-                    .ThenInclude(pq => pq!.TypeOfDisability)
-                .Include(p => p.PsychopedagogueReport)
-                    .ThenInclude(pr => pr!.PsychopedagogueQuestionnaire)
-                    .ThenInclude(pq => pq!.TypeOfDisorder)
-                .Where(r => r.StudentID.HasValue &&
-                filteredStudentIds.Contains(r.StudentID.Value));
-
-            var totalReports = filteredReportsQuery.Count();
-
-            var reportsLastMonthCount = filteredReportsQuery.Count(r => r.CreatedAt >= firstDayOfLastMonth && r.CreatedAt <= lastDayOfLastMonth);
-
-            var reportsCompletedCount = filteredReportsQuery.Count(r =>
-                r.DocumentStatus == Status.Complete ||
-                (r.PsychologistSign && r.PsychopedagogueSign && r.SocialWorkerSign)
-            );
-            var reportsCompletedLastMonthCount = filteredReportsQuery.Count(r =>
-                (r.DocumentStatus == Status.Complete ||
-                 (r.PsychologistSign && r.PsychopedagogueSign && r.SocialWorkerSign)) &&
-                r.CreatedAt >= firstDayOfLastMonth &&
-                r.CreatedAt <= lastDayOfLastMonth
-            );
-
-            float reportsPercentage = totalReports == 0 ? 0f : (float)reportsCompletedCount / totalReports;
-            float lastMonthReportsPercentage = reportsLastMonthCount == 0 ? 0f : (float)reportsCompletedLastMonthCount / reportsLastMonthCount;
-
-            double percentualVariacaoStudents = studentsLastMonthCount > 0
-                ? ((double)(totalStudents - studentsLastMonthCount) / studentsLastMonthCount) * 100
-                : (totalStudents > 0 ? 100 : 0);
-
-            double percentualVariacaoReports = reportsLastMonthCount > 0
-                ? ((double)(totalReports - reportsLastMonthCount) / reportsLastMonthCount) * 100
-                : (totalReports > 0 ? 100 : 0);
-
-            double percentualVariacaoReportsCompletion = lastMonthReportsPercentage > 0
-                ? ((reportsPercentage - lastMonthReportsPercentage) / lastMonthReportsPercentage) * 100
-                : (reportsPercentage > 0 ? 100 : 0);
 
             var typeOfDisability = Enum.GetValues(typeof(TypeOfDisability))
                     .Cast<TypeOfDisability>()
@@ -1181,61 +1224,115 @@ namespace SingularSystem.Controllers
                         type => 0
                     );
 
-            var latestReportsByStudent = filteredReportsQuery
-                .Where(r => r.PsychopedagogueReport != null)
-                .GroupBy(r => r.StudentID)
-                .Select(group => group.OrderByDescending(r => r.CreatedAt).First())
-                .ToList();
+            double percentualVariacaoStudents = studentsLastMonthCount > 0
+                ? ((double)(totalStudents - studentsLastMonthCount) / studentsLastMonthCount) * 100
+                : (totalStudents > 0 ? 100 : 0);
 
-            foreach (var report in latestReportsByStudent)
+            int? totalReports = null;
+            double? percentualVariacaoReports = null;
+            double? reportsPercentageOut = null;
+            double? percentualVariacaoReportsCompletion = null;
+            int? totalReportsLast30Days = null;
+            Dictionary<string, int>? numberOfReportsPerMonth = null;
+
+            if (access.IncludeReportFields)
             {
-                var disabilities =
-                    report.PsychopedagogueReport?.PsychopedagogueQuestionnaire?.TypeOfDisability?
-                    .Where(d => d.Disability != TypeOfDisability.None)
+                var filteredReportsQuery = _appDbContext.Reports
+                    .AsSplitQuery()
+                    .Include(p => p.PsychopedagogueReport)
+                        .ThenInclude(pr => pr!.PsychopedagogueQuestionnaire)
+                        .ThenInclude(pq => pq!.TypeOfDisability)
+                    .Include(p => p.PsychopedagogueReport)
+                        .ThenInclude(pr => pr!.PsychopedagogueQuestionnaire)
+                        .ThenInclude(pq => pq!.TypeOfDisorder)
+                    .Where(r => r.StudentID.HasValue &&
+                    filteredStudentIds.Contains(r.StudentID.Value));
+
+                var reportsTotalCount = filteredReportsQuery.Count();
+                totalReports = reportsTotalCount;
+                totalReportsLast30Days = 0;
+
+                var reportsLastMonthCount = filteredReportsQuery.Count(r => r.CreatedAt >= firstDayOfLastMonth && r.CreatedAt <= lastDayOfLastMonth);
+
+                var reportsCompletedCount = filteredReportsQuery.Count(r =>
+                    r.DocumentStatus == Status.Complete ||
+                    (r.PsychologistSign && r.PsychopedagogueSign && r.SocialWorkerSign)
+                );
+                var reportsCompletedLastMonthCount = filteredReportsQuery.Count(r =>
+                    (r.DocumentStatus == Status.Complete ||
+                     (r.PsychologistSign && r.PsychopedagogueSign && r.SocialWorkerSign)) &&
+                    r.CreatedAt >= firstDayOfLastMonth &&
+                    r.CreatedAt <= lastDayOfLastMonth
+                );
+
+                float reportsPercentage = reportsTotalCount == 0 ? 0f : (float)reportsCompletedCount / reportsTotalCount;
+                float lastMonthReportsPercentage = reportsLastMonthCount == 0 ? 0f : (float)reportsCompletedLastMonthCount / reportsLastMonthCount;
+
+                reportsPercentageOut = reportsPercentage;
+                percentualVariacaoReports = reportsLastMonthCount > 0
+                    ? ((double)(reportsTotalCount - reportsLastMonthCount) / reportsLastMonthCount) * 100
+                    : (reportsTotalCount > 0 ? 100 : 0);
+
+                percentualVariacaoReportsCompletion = lastMonthReportsPercentage > 0
+                    ? ((reportsPercentage - lastMonthReportsPercentage) / lastMonthReportsPercentage) * 100
+                    : (reportsPercentage > 0 ? 100 : 0);
+
+                var latestReportsByStudent = filteredReportsQuery
+                    .Where(r => r.PsychopedagogueReport != null)
+                    .GroupBy(r => r.StudentID)
+                    .Select(group => group.OrderByDescending(r => r.CreatedAt).First())
                     .ToList();
 
-                if (disabilities == null || disabilities.Count == 0) continue;
-
-                if (disabilities.Count > 1)
+                foreach (var report in latestReportsByStudent)
                 {
-                    var key = TypeOfDisability.Multiple.GetDisplayName();
-                    if (string.IsNullOrWhiteSpace(key)) continue;
+                    var disabilities =
+                        report.PsychopedagogueReport?.PsychopedagogueQuestionnaire?.TypeOfDisability?
+                        .Where(d => d.Disability != TypeOfDisability.None)
+                        .ToList();
 
-                    if (typeOfDisability.ContainsKey(key))
-                        typeOfDisability[key]++;
-                    else
-                        typeOfDisability[key] = 1;
-                }
-                else
-                {
-                    var key = disabilities.First().Disability.GetDisplayName();
-                    if (string.IsNullOrWhiteSpace(key)) continue;
+                    if (disabilities == null || disabilities.Count == 0) continue;
 
-                    if (typeOfDisability.ContainsKey(key))
-                        typeOfDisability[key]++;
-                    else
-                        typeOfDisability[key] = 1;
-                }
-            }
-
-            var numberOfReportsPerMonth = filteredReportsQuery
-                    .Where(pr => pr.CreatedAt.Year == currentYear)
-                    .GroupBy(pr => pr.CreatedAt.Month)
-                    .Select(g => new
+                    if (disabilities.Count > 1)
                     {
-                        Month = g.Key,
-                        Count = g.Select(pr => pr.ID).Distinct().Count()
-                    })
-                    .ToDictionary(
-                        g => new DateTime(currentYear, g.Month, 1).ToString("MMMM", new CultureInfo("pt-BR")),
-                        g => g.Count
-                    );
+                        var key = TypeOfDisability.Multiple.GetDisplayName();
+                        if (string.IsNullOrWhiteSpace(key)) continue;
 
-            foreach (var month in fullMonths)
-            {
-                if (!numberOfReportsPerMonth.ContainsKey(month))
+                        if (typeOfDisability.ContainsKey(key))
+                            typeOfDisability[key]++;
+                        else
+                            typeOfDisability[key] = 1;
+                    }
+                    else
+                    {
+                        var key = disabilities.First().Disability.GetDisplayName();
+                        if (string.IsNullOrWhiteSpace(key)) continue;
+
+                        if (typeOfDisability.ContainsKey(key))
+                            typeOfDisability[key]++;
+                        else
+                            typeOfDisability[key] = 1;
+                    }
+                }
+
+                numberOfReportsPerMonth = filteredReportsQuery
+                        .Where(pr => pr.CreatedAt.Year == currentYear)
+                        .GroupBy(pr => pr.CreatedAt.Month)
+                        .Select(g => new
+                        {
+                            Month = g.Key,
+                            Count = g.Select(pr => pr.ID).Distinct().Count()
+                        })
+                        .ToDictionary(
+                            g => new DateTime(currentYear, g.Month, 1).ToString("MMMM", new CultureInfo("pt-BR")),
+                            g => g.Count
+                        );
+
+                foreach (var month in fullMonths)
                 {
-                    numberOfReportsPerMonth[month] = 0;
+                    if (!numberOfReportsPerMonth.ContainsKey(month))
+                    {
+                        numberOfReportsPerMonth[month] = 0;
+                    }
                 }
             }
 
@@ -1261,39 +1358,45 @@ namespace SingularSystem.Controllers
                 }
             }
 
-            var allCities = students
-                .Select(s => new
-                {
-                    City = (s.School != null ? s.School.City : s.City)?.Trim(),
-                    State = (s.School != null ? s.School.State : s.State)?.Trim()
-                })
-                .Where(s => !string.IsNullOrWhiteSpace(s.City))
-                .Distinct()
-                .ToList();
+            Dictionary<string, int>? numberOfTotalRegistrationsPerCities = null;
+            Dictionary<string, int>? numberOfAEERegistrationsPerCities = null;
 
-            string KeyForCity(string? city, string? state)
+            if (access.IncludeGeographicFields)
             {
-                var c = city?.Trim() ?? "";
-                var st = state?.Trim() ?? "";
-                return string.IsNullOrWhiteSpace(st) ? c : $"{c} - {st}";
+                var allCities = students
+                    .Select(s => new
+                    {
+                        City = (s.School != null ? s.School.City : s.City)?.Trim(),
+                        State = (s.School != null ? s.School.State : s.State)?.Trim()
+                    })
+                    .Where(s => !string.IsNullOrWhiteSpace(s.City))
+                    .Distinct()
+                    .ToList();
+
+                string KeyForCity(string? city, string? state)
+                {
+                    var c = city?.Trim() ?? "";
+                    var st = state?.Trim() ?? "";
+                    return string.IsNullOrWhiteSpace(st) ? c : $"{c} - {st}";
+                }
+
+                numberOfTotalRegistrationsPerCities = allCities.ToDictionary(
+                    c => KeyForCity(c.City, c.State),
+                    c => students.Count(s =>
+                        (s.School != null ? s.School.City : s.City) == c.City &&
+                        (s.School != null ? s.School.State : s.State) == c.State
+                    )
+                );
+
+                numberOfAEERegistrationsPerCities = allCities.ToDictionary(
+                    c => KeyForCity(c.City, c.State),
+                    c => students.Count(s =>
+                        (s.School != null ? s.School.City : s.City) == c.City &&
+                        (s.School != null ? s.School.State : s.State) == c.State &&
+                        s.RegistrationType == "AEE"
+                    )
+                );
             }
-
-            var numberOfTotalRegistrationsPerCities = allCities.ToDictionary(
-                c => KeyForCity(c.City, c.State),
-                c => students.Count(s =>
-                    (s.School != null ? s.School.City : s.City) == c.City &&
-                    (s.School != null ? s.School.State : s.State) == c.State
-                )
-            );
-
-            var numberOfAEERegistrationsPerCities = allCities.ToDictionary(
-                c => KeyForCity(c.City, c.State),
-                c => students.Count(s =>
-                    (s.School != null ? s.School.City : s.City) == c.City &&
-                    (s.School != null ? s.School.State : s.State) == c.State &&
-                    s.RegistrationType == "AEE"
-                )
-            );
 
             var response = new StatisticsResponse()
             {
@@ -1303,8 +1406,9 @@ namespace SingularSystem.Controllers
                 TotalReportsComparedToLastMonth = percentualVariacaoReports,
                 TotalCities = totalCities,
                 TotalCitiesThisMonth = totalCitiesThisMonth,
-                ReportCompletionPercentage = reportsPercentage,
+                ReportCompletionPercentage = reportsPercentageOut,
                 ReportCompletionPercentageComparedToLastMonth = percentualVariacaoReportsCompletion,
+                TotalReportsLast30Days = totalReportsLast30Days,
                 DistributionPerTypeOfDisability = typeOfDisability,
                 NumberOfReportsPerMonth = numberOfReportsPerMonth,
                 NumberOfStudentsPerMonth = numberOfStudentsPerMonth,
