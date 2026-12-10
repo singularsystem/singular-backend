@@ -12,13 +12,14 @@ using SingularSystem.Integrations.Checkout;
 using SingularSystem.Models.Entities;
 using SingularSystem.Security;
 using SingularSystem.Services;
+using SingularSystem.Services.Antifraud;
 
 namespace SingularSystem.Jobs
 {
     /// <summary>
     /// Job Hangfire de Fase 2 (fila <c>"checkout"</c>, Task 6.1–6.2):
     /// Executa em UMA transação atômica: <c>INSERT ProcessedCheckoutEvent</c> + efeito de negócio completo
-    /// (provisionamento Fluxo 1/2, suspensão ou renovação).
+    /// (provisionamento Fluxo 1/2, bloqueio de recompra, suspensão/reembolso ou renovação).
     /// Violação UNIQUE (SQL Server 2601/2627 ou SQLite 19/2067) → reconhece já-processado e sai sem duplicar (Req 3.7, 4.8).
     /// Falha não-transitória → rollback + falha terminante + alerta interno ≤ 60s, ZERO retry (Req 9.3, 9.5).
     /// Falha transitória → rollback + relança exceção para retry Hangfire (default 3 × 60s — Req 1.9, 9.2).
@@ -27,6 +28,8 @@ namespace SingularSystem.Jobs
     [AutomaticRetry(Attempts = 3, DelaysInSeconds = new[] { 60, 60, 60 })]
     public sealed class ProcessCheckoutEventJob : IProcessCheckoutEventJob
     {
+        public const string BlockedNoProvisioningMarker = "BlockedNoProvisioning";
+
         private readonly AppDbContext _db;
         private readonly ICheckoutGatewayAdapter _adapter;
         private readonly ICheckoutAuditTrailService _auditTrail;
@@ -35,6 +38,11 @@ namespace SingularSystem.Jobs
         private readonly ICheckoutJobScheduler _jobScheduler;
         private readonly CheckoutOptions _options;
         private readonly ILogger<ProcessCheckoutEventJob> _logger;
+        private readonly IHashCpfService? _hashCpfService;
+        private readonly IPurchaseBlockService? _purchaseBlockService;
+        private readonly IBlockedPurchaseReleaseHandler? _blockedReleaseHandler;
+        private readonly IRefundRecordService? _refundRecordService;
+        private readonly IRefundSeriesAlertService? _refundAlertService;
 
         /// <summary>
         /// Hook de teste opcional para injeção de falha controlada dentro da transação antes do commit (Property 6, 12).
@@ -49,7 +57,12 @@ namespace SingularSystem.Jobs
             ISubscriptionTransitionService transitionService,
             ICheckoutJobScheduler jobScheduler,
             IOptions<CheckoutOptions> options,
-            ILogger<ProcessCheckoutEventJob> logger)
+            ILogger<ProcessCheckoutEventJob> logger,
+            IHashCpfService? hashCpfService = null,
+            IPurchaseBlockService? purchaseBlockService = null,
+            IBlockedPurchaseReleaseHandler? blockedReleaseHandler = null,
+            IRefundRecordService? refundRecordService = null,
+            IRefundSeriesAlertService? refundAlertService = null)
         {
             _db = db ?? throw new ArgumentNullException(nameof(db));
             _adapter = adapter ?? throw new ArgumentNullException(nameof(adapter));
@@ -59,6 +72,11 @@ namespace SingularSystem.Jobs
             _jobScheduler = jobScheduler ?? throw new ArgumentNullException(nameof(jobScheduler));
             _options = options?.Value ?? new CheckoutOptions();
             _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+            _hashCpfService = hashCpfService;
+            _purchaseBlockService = purchaseBlockService;
+            _blockedReleaseHandler = blockedReleaseHandler;
+            _refundRecordService = refundRecordService;
+            _refundAlertService = refundAlertService;
         }
 
         public Task ExecuteAsync(Guid auditEventId, string deterministicJobId, CancellationToken cancellationToken = default)
@@ -135,6 +153,9 @@ namespace SingularSystem.Jobs
 
             ProvisioningTransactionResult? provisioningResult = null;
             SubscriptionTransitionResult? transitionResult = null;
+            PurchaseBlockDecision? blockDecision = null;
+            RefundRecord? createdRefundRecord = null;
+            var handledAsBlockedPurchase = false;
 
             try
             {
@@ -154,15 +175,101 @@ namespace SingularSystem.Jobs
                 {
                     case CheckoutEventType.OrderApproved:
                     case CheckoutEventType.SubscriptionTrialStarted:
+                    {
+                        var trimmedEmail = checkoutEvent.BuyerEmail?.Trim() ?? string.Empty;
+                        var emailValid = ProvisioningService.IsValidEmailFormat(trimmedEmail);
+                        ApplicationUser? existingUser = null;
+                        if (emailValid)
+                        {
+                            var normalizedEmail = trimmedEmail.ToUpperInvariant();
+                            existingUser = await _db.Users
+                                .FirstOrDefaultAsync(u => u.NormalizedEmail == normalizedEmail, cancellationToken);
+                        }
+
+                        // Req 8.1, 8.8: somente Fluxo 1 (usuário inexistente) passa pelo Bloqueio_Recompra;
+                        // upgrade e reativação (existingUser != null) nunca são avaliados.
+                        if (emailValid && existingUser is null && _purchaseBlockService is not null)
+                        {
+                            var hashCpf = _hashCpfService?.Compute(checkoutEvent.BuyerCpfRaw, checkoutEvent.ExternalOrderId).HashCpf;
+                            blockDecision = await _purchaseBlockService.EvaluateAsync(
+                                checkoutEvent,
+                                hashCpf,
+                                auditEvent.Id,
+                                cancellationToken);
+
+                            if (blockDecision.IsBlocked)
+                            {
+                                processedRow.TenantId = null;
+                                processedRow.ProvisionedUserId = BlockedNoProvisioningMarker;
+                                break;
+                            }
+                        }
+
                         provisioningResult = await _provisioningService.ProvisionApprovedOrderInTransactionAsync(
                             checkoutEvent,
-                            cancellationToken);
+                            preResolvedExistingUser: existingUser,
+                            userAlreadyResolved: emailValid,
+                            cancellationToken: cancellationToken);
                         processedRow.TenantId = provisioningResult.TenantId;
                         processedRow.ProvisionedUserId = provisioningResult.UserId;
                         break;
+                    }
 
                     case CheckoutEventType.OrderRefunded:
                     case CheckoutEventType.Chargeback:
+                    {
+                        // Desfecho 1 (Req 11.1–11.8): compra bloqueada pendente -> marcar devolvida, sem RefundRecord/alerta/suspensão/e-mail
+                        if (_blockedReleaseHandler is not null)
+                        {
+                            var blockedRefund = await _blockedReleaseHandler.TryHandleBlockedPurchaseRefundAsync(
+                                checkoutEvent,
+                                auditEvent.Id,
+                                cancellationToken);
+                            if (blockedRefund.HandledAsBlockedPurchase)
+                            {
+                                handledAsBlockedPurchase = true;
+                                processedRow.TenantId = null;
+                                break;
+                            }
+                        }
+
+                        transitionResult = await _transitionService.SuspendSubscriptionInTransactionAsync(
+                            checkoutEvent,
+                            cancellationToken);
+                        processedRow.TenantId = transitionResult.TenantId;
+
+                        if (transitionResult.SubscriptionMatched && !string.IsNullOrWhiteSpace(transitionResult.TenantId))
+                        {
+                            // Desfecho 2 (Req 4.1, 4.3, 4.5): pedido com Tenant -> RefundRecord na MESMA transação que a suspensão
+                            if (_refundRecordService is not null)
+                            {
+                                var origin = checkoutEvent.EventType == CheckoutEventType.Chargeback
+                                    ? RefundOrigin.Chargeback
+                                    : RefundOrigin.Reembolso;
+                                var hashCpf = _hashCpfService?.Compute(checkoutEvent.BuyerCpfRaw, checkoutEvent.ExternalOrderId).HashCpf;
+                                var emailDomain = BuyerIdentityNormalizer.ExtractEmailDomain(checkoutEvent.BuyerEmail);
+
+                                createdRefundRecord = await _refundRecordService.RecordAsync(
+                                    checkoutEvent,
+                                    transitionResult.TenantId,
+                                    hashCpf,
+                                    emailDomain,
+                                    origin,
+                                    cancellationToken);
+                            }
+                        }
+                        else if (_blockedReleaseHandler is not null)
+                        {
+                            // Desfecho 3 (Req 11.9): sem BlockedPurchase e sem Tenant -> diagnóstico "pedido sem Tenant associado", sem erro e sem RefundRecord
+                            await _blockedReleaseHandler.RecordOrphanRefundDiagnosticAsync(
+                                checkoutEvent,
+                                auditEvent.Id,
+                                cancellationToken);
+                        }
+
+                        break;
+                    }
+
                     case CheckoutEventType.SubscriptionCanceled:
                     case CheckoutEventType.SubscriptionTrialCanceled:
                         transitionResult = await _transitionService.SuspendSubscriptionInTransactionAsync(
@@ -252,15 +359,39 @@ namespace SingularSystem.Jobs
                 }
             }
 
-            // === PÓS-COMMIT (Req 4.2, 5.1, 5.2, 6.4, 6.6 — nunca executa se a transação reverteu!) ===
+            // === PÓS-COMMIT (Req 4.2, 5.1, 5.2, 6.4, 6.6, 5.8, 14.1 — nunca executa se a transação reverteu!) ===
+            var postCommitStatus = blockDecision is { IsBlocked: true }
+                ? BlockedNoProvisioningMarker
+                : handledAsBlockedPurchase
+                    ? "blocked_purchase_refunded"
+                    : "completed";
+
             await _auditTrail.RecordDiagnosticAsync(
                 category: CheckoutAuditTrailService.CategoryJobExecution,
                 externalOrderId: key.ExternalOrderId,
                 auditEventId: auditEvent.Id,
                 action: deterministicJobId,
-                status: "completed",
-                message: $"Evento {key.EventType} processado com sucesso.",
+                status: postCommitStatus,
+                message: blockDecision is { IsBlocked: true }
+                    ? $"Evento {key.EventType} concluído com {BlockedNoProvisioningMarker}."
+                    : $"Evento {key.EventType} processado com sucesso.",
                 cancellationToken: cancellationToken);
+
+            if (blockDecision is { IsBlocked: true } && _purchaseBlockService is not null)
+            {
+                await _purchaseBlockService.EnqueueSupportAlertPostCommitAsync(
+                    checkoutEvent,
+                    blockDecision,
+                    auditEvent.Id,
+                    cancellationToken);
+                return;
+            }
+
+            if (createdRefundRecord is not null && _refundAlertService is not null)
+            {
+                // Req 5.8: avaliação de alerta em série pós-commit; falha capturada e nunca reverte o reembolso
+                await _refundAlertService.EvaluateAsync(createdRefundRecord, cancellationToken);
+            }
 
             if ((checkoutEvent.EventType == CheckoutEventType.OrderApproved ||
                  checkoutEvent.EventType == CheckoutEventType.SubscriptionTrialStarted) && provisioningResult is not null)
@@ -271,7 +402,8 @@ namespace SingularSystem.Jobs
                     provisioningResult,
                     cancellationToken);
             }
-            else if ((checkoutEvent.EventType == CheckoutEventType.OrderRefunded ||
+            else if (!handledAsBlockedPurchase &&
+                     (checkoutEvent.EventType == CheckoutEventType.OrderRefunded ||
                       checkoutEvent.EventType == CheckoutEventType.Chargeback ||
                       checkoutEvent.EventType == CheckoutEventType.SubscriptionCanceled ||
                       checkoutEvent.EventType == CheckoutEventType.SubscriptionTrialCanceled) &&

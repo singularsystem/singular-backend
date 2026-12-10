@@ -12,7 +12,9 @@ namespace SingularSystem.Jobs
     {
         public const string CheckoutQueue = "checkout";
         public const string CheckoutEmailQueue = "checkout-email";
+        public const string CheckoutRetentionQueue = "checkout-retention";
         public const string ReconcileRecurringJobId = "checkout-reconcile";
+        public const string RetentionCleanupRecurringJobId = "checkout-retention-cleanup";
 
         public static string ForEvent(string gateway, string externalOrderId, string eventType) =>
             $"checkout-{SanitizeSegment(gateway)}-{SanitizeSegment(externalOrderId)}-{SanitizeSegment(eventType)}";
@@ -31,7 +33,8 @@ namespace SingularSystem.Jobs
         Suspension = 3,
         Reactivation = 4,
         ResendFirstAccess = 5,
-        PasswordReset = 6
+        PasswordReset = 6,
+        BlockedPurchaseSupportAlert = 7
     }
 
     public sealed record CheckoutEmailDispatchRequest(
@@ -93,5 +96,11 @@ namespace SingularSystem.Jobs
         /// Enfileira alerta interno para a equipe responsável em caso de falha terminante de provisionamento (Req 9.5).
         /// </summary>
         string EnqueueInternalAlert(string externalOrderId, Guid auditEventId, string sanitizedReason, int totalAttempts);
+
+        /// <summary>
+        /// Enfileira o reprocessamento de uma Compra_Bloqueada na fila <c>"checkout"</c> após falha na liberação pelo Admin (Req 9.10).
+        /// </summary>
+        string EnqueueReprocessBlockedPurchase(Guid blockedPurchaseId, string? adminUserId)
+            => $"reprocess-blocked-{blockedPurchaseId:N}";
     }
 }

@@ -157,6 +157,10 @@ namespace SingularSystem.Integrations.Checkout
                 ?? GetNestedString(root, "Customer", "name")
                 ?? GetStringCaseInsensitive(root, "customer_name");
 
+            // Req 3.1, 3.3, 3.5: lê Customer.CPF para uso em memória (Hash_CPF), sem jamais usar SourceIp
+            var buyerCpfRaw = GetNestedString(root, "Customer", "CPF")
+                ?? GetNestedString(root, "Customer", "cpf");
+
             var productId = GetStringCaseInsensitive(root, "product_id")
                 ?? GetNestedString(root, "Product", "product_id")
                 ?? GetNestedString(root, "Product", "id")
@@ -178,6 +182,7 @@ namespace SingularSystem.Integrations.Checkout
                 OrderStatus = orderStatus?.Trim(),
                 BuyerEmail = buyerEmail.Trim(),
                 BuyerName = buyerName?.Trim(),
+                BuyerCpfRaw = string.IsNullOrWhiteSpace(buyerCpfRaw) ? null : buyerCpfRaw.Trim(),
                 ProductId = productId.Trim(),
                 MaxUsers = maxUsers,
                 PlanFrequency = planFrequency,

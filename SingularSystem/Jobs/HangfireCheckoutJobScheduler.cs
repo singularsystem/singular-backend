@@ -98,6 +98,14 @@ namespace SingularSystem.Jobs
                 j => j.ExecuteAsync(externalOrderId, auditEventId, sanitizedReason, totalAttempts, CancellationToken.None),
                 state);
         }
+
+        public string EnqueueReprocessBlockedPurchase(Guid blockedPurchaseId, string? adminUserId)
+        {
+            var state = new EnqueuedState(CheckoutJobIds.CheckoutQueue);
+            return _backgroundJobs.Create<IReprocessBlockedPurchaseJob>(
+                j => j.ExecuteAsync(blockedPurchaseId, adminUserId, CancellationToken.None),
+                state);
+        }
     }
 
     /// <summary>
