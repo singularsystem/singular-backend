@@ -89,6 +89,15 @@ namespace SingularSystem.Models.Entities
         public DbSet<CheckoutAuditEvent> CheckoutAuditEvents { get; set; }
         public DbSet<CheckoutProductPlanMap> CheckoutProductPlanMaps { get; set; }
 
+        // Garantia 7 dias e defesas antiabuso (Task 1.1)
+        public DbSet<TrialQuotaCounter> TrialQuotaCounters { get; set; }
+        public DbSet<TrialQuotaCountedKey> TrialQuotaCountedKeys { get; set; }
+        public DbSet<TrialQuotaReservation> TrialQuotaReservations { get; set; }
+        public DbSet<RefundRecord> RefundRecords { get; set; }
+        public DbSet<RefundSeriesAlert> RefundSeriesAlerts { get; set; }
+        public DbSet<BlockedPurchase> BlockedPurchases { get; set; }
+        public DbSet<BlockReleaseGrant> BlockReleaseGrants { get; set; }
+
         private static void ApplySoftDeleteQueryFilter<TEntity>(ModelBuilder modelBuilder)
         where TEntity : class, ISoftDelete
         {
@@ -100,6 +109,7 @@ namespace SingularSystem.Models.Entities
         {
             HandleSoftDelete();
             EnforceCheckoutAuditImmutability();
+            EnforceFirstActivatedAtImmutability();
             return base.SaveChanges();
         }
 
@@ -107,7 +117,24 @@ namespace SingularSystem.Models.Entities
         {
             HandleSoftDelete();
             EnforceCheckoutAuditImmutability();
+            EnforceFirstActivatedAtImmutability();
             return base.SaveChangesAsync(cancellationToken);
+        }
+
+        private void EnforceFirstActivatedAtImmutability()
+        {
+            foreach (var entry in ChangeTracker.Entries<PlanSubscription>())
+            {
+                if (entry.State != EntityState.Modified)
+                    continue;
+
+                var prop = entry.Property(p => p.FirstActivatedAt);
+                if (prop.OriginalValue.HasValue && prop.CurrentValue != prop.OriginalValue)
+                {
+                    throw new InvalidOperationException(
+                        "PlanSubscription.FirstActivatedAt é imutável após ser preenchido (Req 1.14).");
+                }
+            }
         }
 
         private void EnforceCheckoutAuditImmutability()
@@ -811,6 +838,114 @@ namespace SingularSystem.Models.Entities
                     }
                 );
             });
+            #region Garantia 7 dias e defesas antiabuso (Task 1.1)
+            modelBuilder.Entity<TrialQuotaCounter>(entity =>
+            {
+                entity.ToTable("TrialQuotaCounters");
+                entity.HasKey(e => e.Id);
+                entity.Property(e => e.TenantId).IsRequired().HasMaxLength(450);
+                entity.Property(e => e.OperationType).HasConversion<int>();
+                entity.Property(e => e.Count).IsRequired();
+                entity.Property(e => e.UpdatedAt).IsRequired();
+
+                entity.HasIndex(e => new { e.TenantId, e.OperationType }).IsUnique();
+            });
+
+            modelBuilder.Entity<TrialQuotaCountedKey>(entity =>
+            {
+                entity.ToTable("TrialQuotaCountedKeys");
+                entity.HasKey(e => e.Id);
+                entity.Property(e => e.TenantId).IsRequired().HasMaxLength(450);
+                entity.Property(e => e.CountingKeyHash).IsRequired().HasMaxLength(64);
+                entity.Property(e => e.CreatedAt).IsRequired();
+
+                entity.HasIndex(e => new { e.TenantId, e.CountingKeyHash }).IsUnique();
+            });
+
+            modelBuilder.Entity<TrialQuotaReservation>(entity =>
+            {
+                entity.ToTable("TrialQuotaReservations");
+                entity.HasKey(e => e.Id);
+                entity.Property(e => e.TenantId).IsRequired().HasMaxLength(450);
+                entity.Property(e => e.OperationType).HasConversion<int>();
+                entity.Property(e => e.CountingKeyHash).HasMaxLength(64);
+                entity.Property(e => e.State).HasConversion<int>();
+                entity.Property(e => e.ReservedAtUtc).IsRequired();
+                entity.Property(e => e.ExpiresAtUtc).IsRequired();
+
+                entity.HasIndex(e => new { e.TenantId, e.OperationType, e.State, e.ExpiresAtUtc });
+                entity.HasIndex(e => new { e.TenantId, e.CountingKeyHash, e.State });
+            });
+
+            modelBuilder.Entity<RefundRecord>(entity =>
+            {
+                entity.ToTable("RefundRecords");
+                entity.HasKey(e => e.Id);
+                entity.Property(e => e.ExternalOrderId).IsRequired().HasMaxLength(255);
+                entity.Property(e => e.TenantId).HasMaxLength(450);
+                entity.Property(e => e.HashCpf).HasMaxLength(64);
+                entity.Property(e => e.EmailDomain).HasMaxLength(255);
+                entity.Property(e => e.Origin).HasConversion<int>();
+                entity.Property(e => e.OccurredAtUtc).IsRequired();
+
+                entity.HasIndex(e => e.ExternalOrderId).IsUnique();
+                entity.HasIndex(e => new { e.HashCpf, e.OccurredAtUtc });
+                entity.HasIndex(e => new { e.EmailDomain, e.OccurredAtUtc });
+            });
+
+            modelBuilder.Entity<RefundSeriesAlert>(entity =>
+            {
+                entity.ToTable("RefundSeriesAlerts");
+                entity.HasKey(e => e.Id);
+                entity.Property(e => e.KeyType).HasConversion<int>();
+                entity.Property(e => e.KeyValue).IsRequired().HasMaxLength(255);
+                entity.Property(e => e.RefundCount).IsRequired();
+                entity.Property(e => e.ExternalOrderIdsJson).IsRequired();
+                entity.Property(e => e.FirstRefundAtUtc).IsRequired();
+                entity.Property(e => e.LastRefundAtUtc).IsRequired();
+
+                entity.HasIndex(e => new { e.KeyType, e.KeyValue }).IsUnique();
+            });
+
+            modelBuilder.Entity<BlockedPurchase>(entity =>
+            {
+                entity.ToTable("BlockedPurchases");
+                entity.HasKey(e => e.Id);
+                entity.Property(e => e.ExternalOrderId).IsRequired().HasMaxLength(255);
+                entity.Property(e => e.HashCpf).HasMaxLength(64);
+                entity.Property(e => e.BlockedAtUtc).IsRequired();
+                entity.Property(e => e.ReleasedOrRefundedBy).HasMaxLength(450);
+                entity.Property(e => e.ProvisionedTenantId).HasMaxLength(450);
+                entity.Property(e => e.ProvisionedByAdminUserId).HasMaxLength(450);
+                entity.Property(e => e.UpdatedAtUtc).IsRequired().IsConcurrencyToken();
+
+                if (Database.ProviderName?.Contains("Sqlite", StringComparison.OrdinalIgnoreCase) == true)
+                {
+                    entity.Property(e => e.RowVersion);
+                }
+                else
+                {
+                    entity.Property(e => e.RowVersion).IsRowVersion();
+                }
+
+                entity.HasIndex(e => e.ExternalOrderId).IsUnique();
+                entity.HasIndex(e => new { e.HashCpf, e.RefundedAtUtc, e.ProvisionedAtUtc });
+            });
+
+            modelBuilder.Entity<BlockReleaseGrant>(entity =>
+            {
+                entity.ToTable("BlockReleaseGrants");
+                entity.HasKey(e => e.Id);
+                entity.Property(e => e.HashCpf).IsRequired().HasMaxLength(64);
+                entity.Property(e => e.ExternalOrderId).IsRequired().HasMaxLength(255);
+                entity.Property(e => e.AdminUserId).IsRequired().HasMaxLength(450);
+                entity.Property(e => e.Reason).IsRequired().HasMaxLength(500);
+                entity.Property(e => e.GrantedAtUtc).IsRequired();
+
+                entity.HasIndex(e => new { e.HashCpf, e.GrantedAtUtc })
+                      .IsDescending(false, true);
+            });
+            #endregion
             #endregion
         }
     }

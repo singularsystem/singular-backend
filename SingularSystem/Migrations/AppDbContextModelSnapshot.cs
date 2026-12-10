@@ -171,6 +171,9 @@ namespace SingularSystem.Migrations
                         .HasMaxLength(255)
                         .HasColumnType("nvarchar(255)");
 
+                    b.Property<DateTime?>("FirstActivatedAt")
+                        .HasColumnType("datetime2");
+
                     b.Property<int>("MaxUsers")
                         .HasColumnType("int");
 
@@ -384,6 +387,107 @@ namespace SingularSystem.Migrations
                     b.ToTable("BaseDocuments", (string)null);
 
                     b.UseTptMappingStrategy();
+                });
+
+            modelBuilder.Entity("SingularSystem.Models.Entities.BlockReleaseGrant", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("AdminUserId")
+                        .IsRequired()
+                        .HasMaxLength(450)
+                        .HasColumnType("nvarchar(450)");
+
+                    b.Property<string>("ExternalOrderId")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("nvarchar(255)");
+
+                    b.Property<DateTime>("GrantedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("HashCpf")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("Reason")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("HashCpf", "GrantedAtUtc")
+                        .IsDescending(false, true);
+
+                    b.ToTable("BlockReleaseGrants", (string)null);
+                });
+
+            modelBuilder.Entity("SingularSystem.Models.Entities.BlockedPurchase", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime>("BlockedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<Guid?>("CheckoutAuditEventId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("ExternalOrderId")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("nvarchar(255)");
+
+                    b.Property<string>("HashCpf")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<Guid?>("MatchedRefundRecordId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime?>("ProvisionedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("ProvisionedByAdminUserId")
+                        .HasMaxLength(450)
+                        .HasColumnType("nvarchar(450)");
+
+                    b.Property<string>("ProvisionedTenantId")
+                        .HasMaxLength(450)
+                        .HasColumnType("nvarchar(450)");
+
+                    b.Property<DateTime?>("RefundedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("ReleasedOrRefundedBy")
+                        .HasMaxLength(450)
+                        .HasColumnType("nvarchar(450)");
+
+                    b.Property<byte[]>("RowVersion")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("rowversion");
+
+                    b.Property<bool>("SupportAlertSent")
+                        .HasColumnType("bit");
+
+                    b.Property<DateTime>("UpdatedAtUtc")
+                        .IsConcurrencyToken()
+                        .HasColumnType("datetime2");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ExternalOrderId")
+                        .IsUnique();
+
+                    b.HasIndex("HashCpf", "RefundedAtUtc", "ProvisionedAtUtc");
+
+                    b.ToTable("BlockedPurchases", (string)null);
                 });
 
             modelBuilder.Entity("SingularSystem.Models.Entities.CheckoutAuditEvent", b =>
@@ -1118,6 +1222,82 @@ namespace SingularSystem.Migrations
                     b.ToTable("PsychopedagogueQuestionnaire_TypeOfDisorders", (string)null);
                 });
 
+            modelBuilder.Entity("SingularSystem.Models.Entities.RefundRecord", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("EmailDomain")
+                        .HasMaxLength(255)
+                        .HasColumnType("nvarchar(255)");
+
+                    b.Property<string>("ExternalOrderId")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("nvarchar(255)");
+
+                    b.Property<string>("HashCpf")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<DateTime>("OccurredAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<int>("Origin")
+                        .HasColumnType("int");
+
+                    b.Property<string>("TenantId")
+                        .HasMaxLength(450)
+                        .HasColumnType("nvarchar(450)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ExternalOrderId")
+                        .IsUnique();
+
+                    b.HasIndex("EmailDomain", "OccurredAtUtc");
+
+                    b.HasIndex("HashCpf", "OccurredAtUtc");
+
+                    b.ToTable("RefundRecords", (string)null);
+                });
+
+            modelBuilder.Entity("SingularSystem.Models.Entities.RefundSeriesAlert", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("ExternalOrderIdsJson")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<DateTime>("FirstRefundAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<int>("KeyType")
+                        .HasColumnType("int");
+
+                    b.Property<string>("KeyValue")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("nvarchar(255)");
+
+                    b.Property<DateTime>("LastRefundAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<int>("RefundCount")
+                        .HasColumnType("int");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("KeyType", "KeyValue")
+                        .IsUnique();
+
+                    b.ToTable("RefundSeriesAlerts", (string)null);
+                });
+
             modelBuilder.Entity("SingularSystem.Models.Entities.RegularTeacherQuestionnaire_BehaviourTrait", b =>
                 {
                     b.Property<Guid>("ID")
@@ -1484,6 +1664,100 @@ namespace SingularSystem.Migrations
                         .IsUnique();
 
                     b.ToTable("Terms", (string)null);
+                });
+
+            modelBuilder.Entity("SingularSystem.Models.Entities.TrialQuotaCountedKey", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("CountingKeyHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(450)
+                        .HasColumnType("nvarchar(450)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("TenantId", "CountingKeyHash")
+                        .IsUnique();
+
+                    b.ToTable("TrialQuotaCountedKeys", (string)null);
+                });
+
+            modelBuilder.Entity("SingularSystem.Models.Entities.TrialQuotaCounter", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int>("Count")
+                        .HasColumnType("int");
+
+                    b.Property<int>("OperationType")
+                        .HasColumnType("int");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(450)
+                        .HasColumnType("nvarchar(450)");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("TenantId", "OperationType")
+                        .IsUnique();
+
+                    b.ToTable("TrialQuotaCounters", (string)null);
+                });
+
+            modelBuilder.Entity("SingularSystem.Models.Entities.TrialQuotaReservation", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("CountingKeyHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<DateTime>("ExpiresAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<int>("OperationType")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime>("ReservedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<DateTime?>("ResolvedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<int>("State")
+                        .HasColumnType("int");
+
+                    b.Property<string>("TenantId")
+                        .IsRequired()
+                        .HasMaxLength(450)
+                        .HasColumnType("nvarchar(450)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("TenantId", "CountingKeyHash", "State");
+
+                    b.HasIndex("TenantId", "OperationType", "State", "ExpiresAtUtc");
+
+                    b.ToTable("TrialQuotaReservations", (string)null);
                 });
 
             modelBuilder.Entity("SingularSystem.Models.Entities.UserTermAcceptance", b =>

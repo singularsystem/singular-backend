@@ -1,12 +1,20 @@
-﻿using SingularSystem.Authorization;
-using SingularSystem.DTOs.Students;
+﻿using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using SingularSystem.Authorization;
 using SingularSystem.Interfaces;
+using SingularSystem.Models;
 using SingularSystem.Models.Entities;
 using SingularSystem.Services;
-using Microsoft.AspNetCore.Authorization;
-using Microsoft.AspNetCore.Mvc;
-using Microsoft.AspNetCore.Identity;
-using SingularSystem.Models;
+using SingularSystem.Services.TrialQuota;
 
 namespace SingularSystem.Controllers
 {
@@ -20,14 +28,23 @@ namespace SingularSystem.Controllers
         private readonly NotificationService _notificationService;
         private readonly IPDFService _pdfService;
         private readonly UserManager<ApplicationUser> _userManager;
+        private readonly ITrialQuotaService? _trialQuotaService;
 
-        public PDFController(ILogger<PDFController> logger, AppDbContext appDbContext, NotificationService notificationService, IPDFService pDFService, UserManager<ApplicationUser> userManager)
+        [ActivatorUtilitiesConstructor]
+        public PDFController(
+            ILogger<PDFController> logger,
+            AppDbContext appDbContext,
+            NotificationService notificationService,
+            IPDFService pDFService,
+            UserManager<ApplicationUser> userManager,
+            ITrialQuotaService? trialQuotaService = null)
         {
             _logger = logger;
             _appDbContext = appDbContext;
             _notificationService = notificationService;
             _pdfService = pDFService;
             _userManager = userManager;
+            _trialQuotaService = trialQuotaService;
         }
 
         private static string SanitizeFileName(string name)
@@ -40,11 +57,105 @@ namespace SingularSystem.Controllers
 
         private IActionResult InlinePdf(byte[] bytes, Guid documentId)
         {
-            Response.Headers["Content-Disposition"] = $"inline; filename=\"documento-{documentId}.pdf\"";
+            if (Response is not null)
+            {
+                Response.Headers["Content-Disposition"] = $"inline; filename=\"documento-{documentId}.pdf\"";
+            }
             return File(bytes, "application/pdf");
         }
 
-        private async Task<IActionResult> HandleDocumentAsync(Guid documentId, string? profile, bool download)
+        private async Task<string?> ResolveTenantIdAsync(ApplicationUser? user = null)
+        {
+            if (user is not null)
+            {
+                return string.IsNullOrWhiteSpace(user.TenantId) ? user.Id : user.TenantId;
+            }
+
+            var tenantClaim = User?.FindFirst("tenant_id")?.Value;
+            if (!string.IsNullOrWhiteSpace(tenantClaim))
+            {
+                return tenantClaim.Trim();
+            }
+
+            if (string.IsNullOrWhiteSpace(CurrentUserId))
+            {
+                return null;
+            }
+
+            var resolvedUser = await _userManager.FindByIdAsync(CurrentUserId);
+            if (resolvedUser is null)
+            {
+                return null;
+            }
+
+            return string.IsNullOrWhiteSpace(resolvedUser.TenantId)
+                ? resolvedUser.Id
+                : resolvedUser.TenantId;
+        }
+
+        private async Task<IActionResult> ExecuteWithPdfTrialQuotaAsync(
+            string? tenantId,
+            string countingKey,
+            Func<Task<(bool Succeeded, IActionResult Result)>> generateAction,
+            CancellationToken cancellationToken)
+        {
+            TrialQuotaReservationResult? reservation = null;
+            if (_trialQuotaService is not null && !string.IsNullOrWhiteSpace(tenantId))
+            {
+                reservation = await _trialQuotaService.ReserveAsync(
+                    tenantId,
+                    TrialOperationType.Pdf,
+                    countingKey,
+                    cancellationToken);
+
+                if (!reservation.Allowed)
+                {
+                    var responseBody = reservation
+                        .ToExceededException(TrialOperationType.Pdf)
+                        .ToResponse();
+
+                    return StatusCode(StatusCodes.Status403Forbidden, responseBody);
+                }
+            }
+
+            var confirmed = false;
+            try
+            {
+                var (succeeded, actionResult) = await generateAction();
+
+                if (succeeded && reservation?.ReservationId is { } reservationId && _trialQuotaService is not null)
+                {
+                    try
+                    {
+                        await _trialQuotaService.ConfirmAsync(reservationId, CancellationToken.None);
+                        confirmed = true;
+                    }
+                    catch (Exception ex)
+                    {
+                        // Falha de ConfirmAsync não falha a resposta: registra e entrega o PDF (Task 5.1)
+                        _logger.LogWarning(
+                            ex,
+                            "Falha ao confirmar reserva de cota PDF ReservationId={ReservationId}. O PDF será entregue normalmente.",
+                            reservationId);
+                    }
+                }
+
+                return actionResult;
+            }
+            finally
+            {
+                if (!confirmed && reservation?.ReservationId is { } reservationId && _trialQuotaService is not null)
+                {
+                    await _trialQuotaService.ReleaseAsync(reservationId, CancellationToken.None);
+                }
+            }
+        }
+
+        private async Task<IActionResult> HandleDocumentAsync(
+            Guid documentId,
+            string? profile,
+            bool download,
+            CancellationToken cancellationToken = default)
         {
             try
             {
@@ -54,23 +165,37 @@ namespace SingularSystem.Controllers
                 var user = await _userManager.FindByIdAsync(CurrentUserId);
                 if (user == null) return Unauthorized();
                 var roles = await _userManager.GetRolesAsync(user);
+                var tenantId = await ResolveTenantIdAsync(user);
+                var countingKey = CountingKeyBuilder.NormalizeDocumentKey(documentId);
 
-                var result = await _pdfService.GeneratePdfForUser(documentId, parse.Profile, user, roles);
+                return await ExecuteWithPdfTrialQuotaAsync(
+                    tenantId,
+                    countingKey,
+                    async () =>
+                    {
+                        var result = await _pdfService.GeneratePdfForUser(documentId, parse.Profile, user, roles);
 
-                switch (result.Outcome)
-                {
-                    case DocumentPdfOutcome.NotFound:
-                        return NotFound();
-                    case DocumentPdfOutcome.Forbidden:
-                        _logger.LogWarning("Acesso negado ao documento {DocumentId} para o usuário {UserId}",
-                                           documentId, user.Id);
-                        return StatusCode(StatusCodes.Status403Forbidden, DocumentAccessDenied.Body());
-                    default:
-                        return download
-                            ? File(result.Bytes!, "application/pdf",
-                                   $"{SanitizeFileName(result.DocumentType ?? "documento")}-{documentId}.pdf")
-                            : InlinePdf(result.Bytes!, documentId);
-                }
+                        switch (result.Outcome)
+                        {
+                            case DocumentPdfOutcome.NotFound:
+                                return (false, NotFound());
+                            case DocumentPdfOutcome.Forbidden:
+                                _logger.LogWarning("Acesso negado ao documento {DocumentId} para o usuário {UserId}",
+                                                   documentId, user.Id);
+                                return (false, StatusCode(StatusCodes.Status403Forbidden, DocumentAccessDenied.Body()));
+                            default:
+                                var fileResult = download
+                                    ? File(result.Bytes!, "application/pdf",
+                                           $"{SanitizeFileName(result.DocumentType ?? "documento")}-{documentId}.pdf")
+                                    : InlinePdf(result.Bytes!, documentId);
+                                return (true, fileResult);
+                        }
+                    },
+                    cancellationToken);
+            }
+            catch (TrialQuotaExceededException ex)
+            {
+                return StatusCode(StatusCodes.Status403Forbidden, ex.ToResponse());
             }
             catch (NotSupportedException ex) { return BadRequest(ex.Message); }
             catch (KeyNotFoundException)     { return NotFound(); }
@@ -82,23 +207,54 @@ namespace SingularSystem.Controllers
         }
 
         [HttpGet("{documentId}/pdf")]
-        public Task<IActionResult> ViewDocumentPdf(Guid documentId, [FromQuery] string? profile = null)
-            => HandleDocumentAsync(documentId, profile, download: false);
+        public Task<IActionResult> ViewDocumentPdf(Guid documentId, [FromQuery] string? profile = null, CancellationToken cancellationToken = default)
+            => HandleDocumentAsync(documentId, profile, download: false, cancellationToken);
 
         [HttpGet("{documentId}/download")]
-        public Task<IActionResult> DownloadDocument(Guid documentId, [FromQuery] string? profile = null)
-            => HandleDocumentAsync(documentId, profile, download: true);
+        public Task<IActionResult> DownloadDocument(Guid documentId, [FromQuery] string? profile = null, CancellationToken cancellationToken = default)
+            => HandleDocumentAsync(documentId, profile, download: true, cancellationToken);
 
-        [HttpGet("students/pdf")]
-        public async Task<IActionResult> ViewStudentsList([FromQuery] string state = "", [FromQuery] string city = "", [FromQuery] string schoolID = "", [FromQuery] string serie = "")
+        private async Task<IActionResult> HandleStudentsListAsync(
+            string state,
+            string city,
+            string schoolID,
+            string serie,
+            bool download,
+            CancellationToken cancellationToken = default)
         {
             try
             {
-                var bytes = await _pdfService.GenerateStudentsPdf(state, city, schoolID, serie);
+                var tenantId = await ResolveTenantIdAsync();
+                var countingKey = CountingKeyBuilder.NormalizeManagementListKey("students", new Dictionary<string, string?>
+                {
+                    ["state"] = state,
+                    ["city"] = city,
+                    ["schoolID"] = schoolID,
+                    ["serie"] = serie
+                });
 
-                Response.Headers["Content-Disposition"] = $"inline; filename=\"Lista_Estudantes_Singular.pdf\"";
+                return await ExecuteWithPdfTrialQuotaAsync(
+                    tenantId,
+                    countingKey,
+                    async () =>
+                    {
+                        var bytes = await _pdfService.GenerateStudentsPdf(state, city, schoolID, serie);
+                        if (download)
+                        {
+                            return (true, File(bytes, "application/pdf", "Lista_Estudantes_Singular.pdf"));
+                        }
 
-                return File(bytes, "application/pdf");
+                        if (Response is not null)
+                        {
+                            Response.Headers["Content-Disposition"] = "inline; filename=\"Lista_Estudantes_Singular.pdf\"";
+                        }
+                        return (true, File(bytes, "application/pdf"));
+                    },
+                    cancellationToken);
+            }
+            catch (TrialQuotaExceededException ex)
+            {
+                return StatusCode(StatusCodes.Status403Forbidden, ex.ToResponse());
             }
             catch (KeyNotFoundException)
             {
@@ -115,42 +271,67 @@ namespace SingularSystem.Controllers
             }
         }
 
+        [HttpGet("students/pdf")]
+        public Task<IActionResult> ViewStudentsList(
+            [FromQuery] string state = "",
+            [FromQuery] string city = "",
+            [FromQuery] string schoolID = "",
+            [FromQuery] string serie = "",
+            CancellationToken cancellationToken = default)
+            => HandleStudentsListAsync(state, city, schoolID, serie, download: false, cancellationToken);
+
         [HttpGet("students/download")]
-        public async Task<IActionResult> DownloadStudentsList([FromQuery] string state = "", [FromQuery] string city = "", [FromQuery] string schoolID = "", [FromQuery] string serie = "")
+        public Task<IActionResult> DownloadStudentsList(
+            [FromQuery] string state = "",
+            [FromQuery] string city = "",
+            [FromQuery] string schoolID = "",
+            [FromQuery] string serie = "",
+            CancellationToken cancellationToken = default)
+            => HandleStudentsListAsync(state, city, schoolID, serie, download: true, cancellationToken);
+
+        private async Task<IActionResult> HandleReportsAEEListAsync(
+            string state,
+            string city,
+            string schoolID,
+            string disability,
+            string disorder,
+            bool download,
+            CancellationToken cancellationToken = default)
         {
             try
             {
-                var bytes = await _pdfService.GenerateStudentsPdf(state, city, schoolID, serie);
+                var tenantId = await ResolveTenantIdAsync();
+                var countingKey = CountingKeyBuilder.NormalizeManagementListKey("reports-aee", new Dictionary<string, string?>
+                {
+                    ["state"] = state,
+                    ["city"] = city,
+                    ["schoolID"] = schoolID,
+                    ["disability"] = disability,
+                    ["disorder"] = disorder
+                });
 
-                var filename = $"Lista_Estudantes_Singular.pdf";
+                return await ExecuteWithPdfTrialQuotaAsync(
+                    tenantId,
+                    countingKey,
+                    async () =>
+                    {
+                        var bytes = await _pdfService.GenerateReportsAEEPdf(state, city, schoolID, disability, disorder);
+                        if (download)
+                        {
+                            return (true, File(bytes, "application/pdf", "Relatorio_Geral_Singular.pdf"));
+                        }
 
-                return File(bytes, "application/pdf", filename);
+                        if (Response is not null)
+                        {
+                            Response.Headers["Content-Disposition"] = "inline; filename=\"Relatorio_Geral_Singular.pdf\"";
+                        }
+                        return (true, File(bytes, "application/pdf"));
+                    },
+                    cancellationToken);
             }
-            catch (KeyNotFoundException)
+            catch (TrialQuotaExceededException ex)
             {
-                return NotFound();
-            }
-            catch (NotSupportedException ex)
-            {
-                return BadRequest(ex.Message);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Erro ao baixar PDF de estudantes");
-                return StatusCode(500, "Erro interno ao gerar PDF.");
-            }
-        }
-
-        [HttpGet("reports-aee/pdf")]
-        public async Task<IActionResult> ViewReportsAEEList([FromQuery] string state = "", [FromQuery] string city = "", [FromQuery] string schoolID = "", [FromQuery] string disability = "", [FromQuery] string disorder = "")
-        {
-            try
-            {
-                var bytes = await _pdfService.GenerateReportsAEEPdf(state, city, schoolID, disability, disorder);
-
-                Response.Headers["Content-Disposition"] = $"inline; filename=\"Relatorio_Geral_Singular.pdf\"";
-
-                return File(bytes, "application/pdf");
+                return StatusCode(StatusCodes.Status403Forbidden, ex.ToResponse());
             }
             catch (KeyNotFoundException)
             {
@@ -167,34 +348,36 @@ namespace SingularSystem.Controllers
             }
         }
 
+        [HttpGet("reports-aee/pdf")]
+        public Task<IActionResult> ViewReportsAEEList(
+            [FromQuery] string state = "",
+            [FromQuery] string city = "",
+            [FromQuery] string schoolID = "",
+            [FromQuery] string disability = "",
+            [FromQuery] string disorder = "",
+            CancellationToken cancellationToken = default)
+            => HandleReportsAEEListAsync(state, city, schoolID, disability, disorder, download: false, cancellationToken);
+
         [HttpGet("reports-aee/download")]
-        public async Task<IActionResult> DownloadReportsAEEList([FromQuery] string state = "", [FromQuery] string city = "", [FromQuery] string schoolID = "", [FromQuery] string disability = "", [FromQuery] string disorder = "")
-        {
-            try
-            {
-                var bytes = await _pdfService.GenerateReportsAEEPdf(state, city, schoolID, disability, disorder);
+        public Task<IActionResult> DownloadReportsAEEList(
+            [FromQuery] string state = "",
+            [FromQuery] string city = "",
+            [FromQuery] string schoolID = "",
+            [FromQuery] string disability = "",
+            [FromQuery] string disorder = "",
+            CancellationToken cancellationToken = default)
+            => HandleReportsAEEListAsync(state, city, schoolID, disability, disorder, download: true, cancellationToken);
 
-                var filename = $"Relatorio_Geral_Singular.pdf";
-
-                return File(bytes, "application/pdf", filename);
-            }
-            catch (KeyNotFoundException)
-            {
-                return NotFound();
-            }
-            catch (NotSupportedException ex)
-            {
-                return BadRequest(ex.Message);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Erro ao baixar PDF de relatórios AEE");
-                return StatusCode(500, "Erro interno ao gerar PDF.");
-            }
-        }
-
-        [HttpGet("case-studies-tracking/pdf")]
-        public async Task<IActionResult> ViewCaseStudiesTrackingList([FromQuery] string state = "", [FromQuery] string city = "", [FromQuery] string schoolID = "", [FromQuery] string searchTerm = "", [FromQuery] string status = "", [FromQuery] int? year = null, [FromQuery] int? month = null)
+        private async Task<IActionResult> HandleCaseStudiesTrackingListAsync(
+            string state,
+            string city,
+            string schoolID,
+            string searchTerm,
+            string status,
+            int? year,
+            int? month,
+            bool download,
+            CancellationToken cancellationToken = default)
         {
             try
             {
@@ -208,11 +391,40 @@ namespace SingularSystem.Controllers
                     city = user.City ?? "";
                 }
 
-                var bytes = await _pdfService.GenerateCaseStudiesTrackingPdf(state, city, schoolID, searchTerm, status, year, month);
+                var tenantId = await ResolveTenantIdAsync(user);
+                var countingKey = CountingKeyBuilder.NormalizeManagementListKey("case-studies-tracking", new Dictionary<string, string?>
+                {
+                    ["state"] = state,
+                    ["city"] = city,
+                    ["schoolID"] = schoolID,
+                    ["searchTerm"] = searchTerm,
+                    ["status"] = status,
+                    ["year"] = year?.ToString(),
+                    ["month"] = month?.ToString()
+                });
 
-                Response.Headers["Content-Disposition"] = "inline; filename=\"Acompanhamento_Estudos_Caso.pdf\"";
+                return await ExecuteWithPdfTrialQuotaAsync(
+                    tenantId,
+                    countingKey,
+                    async () =>
+                    {
+                        var bytes = await _pdfService.GenerateCaseStudiesTrackingPdf(state, city, schoolID, searchTerm, status, year, month);
+                        if (download)
+                        {
+                            return (true, File(bytes, "application/pdf", "Acompanhamento_Estudos_Caso.pdf"));
+                        }
 
-                return File(bytes, "application/pdf");
+                        if (Response is not null)
+                        {
+                            Response.Headers["Content-Disposition"] = "inline; filename=\"Acompanhamento_Estudos_Caso.pdf\"";
+                        }
+                        return (true, File(bytes, "application/pdf"));
+                    },
+                    cancellationToken);
+            }
+            catch (TrialQuotaExceededException ex)
+            {
+                return StatusCode(StatusCodes.Status403Forbidden, ex.ToResponse());
             }
             catch (Exception ex)
             {
@@ -221,8 +433,41 @@ namespace SingularSystem.Controllers
             }
         }
 
+        [HttpGet("case-studies-tracking/pdf")]
+        public Task<IActionResult> ViewCaseStudiesTrackingList(
+            [FromQuery] string state = "",
+            [FromQuery] string city = "",
+            [FromQuery] string schoolID = "",
+            [FromQuery] string searchTerm = "",
+            [FromQuery] string status = "",
+            [FromQuery] int? year = null,
+            [FromQuery] int? month = null,
+            CancellationToken cancellationToken = default)
+            => HandleCaseStudiesTrackingListAsync(state, city, schoolID, searchTerm, status, year, month, download: false, cancellationToken);
+
         [HttpGet("case-studies-tracking/download")]
-        public async Task<IActionResult> DownloadCaseStudiesTrackingList([FromQuery] string state = "", [FromQuery] string city = "", [FromQuery] string schoolID = "", [FromQuery] string searchTerm = "", [FromQuery] string status = "", [FromQuery] int? year = null, [FromQuery] int? month = null)
+        public Task<IActionResult> DownloadCaseStudiesTrackingList(
+            [FromQuery] string state = "",
+            [FromQuery] string city = "",
+            [FromQuery] string schoolID = "",
+            [FromQuery] string searchTerm = "",
+            [FromQuery] string status = "",
+            [FromQuery] int? year = null,
+            [FromQuery] int? month = null,
+            CancellationToken cancellationToken = default)
+            => HandleCaseStudiesTrackingListAsync(state, city, schoolID, searchTerm, status, year, month, download: true, cancellationToken);
+
+        private async Task<IActionResult> HandleBiopsychosocialTrackingListAsync(
+            string state,
+            string city,
+            string schoolID,
+            string searchTerm,
+            string status,
+            string pendingProfessional,
+            int? year,
+            int? month,
+            bool download,
+            CancellationToken cancellationToken = default)
         {
             try
             {
@@ -236,40 +481,41 @@ namespace SingularSystem.Controllers
                     city = user.City ?? "";
                 }
 
-                var bytes = await _pdfService.GenerateCaseStudiesTrackingPdf(state, city, schoolID, searchTerm, status, year, month);
-
-                var filename = "Acompanhamento_Estudos_Caso.pdf";
-
-                return File(bytes, "application/pdf", filename);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Erro ao baixar PDF de acompanhamento de estudos de caso");
-                return StatusCode(500, "Erro interno ao baixar PDF.");
-            }
-        }
-
-        [PlanFeatureAuthorize("Empresa", "Publico")]
-        [HttpGet("biopsychosocial-tracking/pdf")]
-        public async Task<IActionResult> ViewBiopsychosocialTrackingList([FromQuery] string state = "", [FromQuery] string city = "", [FromQuery] string schoolID = "", [FromQuery] string searchTerm = "", [FromQuery] string status = "", [FromQuery] string pendingProfessional = "", [FromQuery] int? year = null, [FromQuery] int? month = null)
-        {
-            try
-            {
-                var user = await _userManager.FindByIdAsync(CurrentUserId);
-                if (user == null) return Unauthorized();
-
-                var roles = await _userManager.GetRolesAsync(user);
-                if (roles.Contains("Secretary"))
+                var tenantId = await ResolveTenantIdAsync(user);
+                var countingKey = CountingKeyBuilder.NormalizeManagementListKey("biopsychosocial-tracking", new Dictionary<string, string?>
                 {
-                    state = user.State ?? "";
-                    city = user.City ?? "";
-                }
+                    ["state"] = state,
+                    ["city"] = city,
+                    ["schoolID"] = schoolID,
+                    ["searchTerm"] = searchTerm,
+                    ["status"] = status,
+                    ["pendingProfessional"] = pendingProfessional,
+                    ["year"] = year?.ToString(),
+                    ["month"] = month?.ToString()
+                });
 
-                var bytes = await _pdfService.GenerateBiopsychosocialTrackingPdf(state, city, schoolID, searchTerm, status, pendingProfessional, year, month);
+                return await ExecuteWithPdfTrialQuotaAsync(
+                    tenantId,
+                    countingKey,
+                    async () =>
+                    {
+                        var bytes = await _pdfService.GenerateBiopsychosocialTrackingPdf(state, city, schoolID, searchTerm, status, pendingProfessional, year, month);
+                        if (download)
+                        {
+                            return (true, File(bytes, "application/pdf", "Acompanhamento_Biopsicossocial.pdf"));
+                        }
 
-                Response.Headers["Content-Disposition"] = "inline; filename=\"Acompanhamento_Biopsicossocial.pdf\"";
-
-                return File(bytes, "application/pdf");
+                        if (Response is not null)
+                        {
+                            Response.Headers["Content-Disposition"] = "inline; filename=\"Acompanhamento_Biopsicossocial.pdf\"";
+                        }
+                        return (true, File(bytes, "application/pdf"));
+                    },
+                    cancellationToken);
+            }
+            catch (TrialQuotaExceededException ex)
+            {
+                return StatusCode(StatusCodes.Status403Forbidden, ex.ToResponse());
             }
             catch (Exception ex)
             {
@@ -279,32 +525,31 @@ namespace SingularSystem.Controllers
         }
 
         [PlanFeatureAuthorize("Empresa", "Publico")]
+        [HttpGet("biopsychosocial-tracking/pdf")]
+        public Task<IActionResult> ViewBiopsychosocialTrackingList(
+            [FromQuery] string state = "",
+            [FromQuery] string city = "",
+            [FromQuery] string schoolID = "",
+            [FromQuery] string searchTerm = "",
+            [FromQuery] string status = "",
+            [FromQuery] string pendingProfessional = "",
+            [FromQuery] int? year = null,
+            [FromQuery] int? month = null,
+            CancellationToken cancellationToken = default)
+            => HandleBiopsychosocialTrackingListAsync(state, city, schoolID, searchTerm, status, pendingProfessional, year, month, download: false, cancellationToken);
+
+        [PlanFeatureAuthorize("Empresa", "Publico")]
         [HttpGet("biopsychosocial-tracking/download")]
-        public async Task<IActionResult> DownloadBiopsychosocialTrackingList([FromQuery] string state = "", [FromQuery] string city = "", [FromQuery] string schoolID = "", [FromQuery] string searchTerm = "", [FromQuery] string status = "", [FromQuery] string pendingProfessional = "", [FromQuery] int? year = null, [FromQuery] int? month = null)
-        {
-            try
-            {
-                var user = await _userManager.FindByIdAsync(CurrentUserId);
-                if (user == null) return Unauthorized();
-
-                var roles = await _userManager.GetRolesAsync(user);
-                if (roles.Contains("Secretary"))
-                {
-                    state = user.State ?? "";
-                    city = user.City ?? "";
-                }
-
-                var bytes = await _pdfService.GenerateBiopsychosocialTrackingPdf(state, city, schoolID, searchTerm, status, pendingProfessional, year, month);
-
-                var filename = "Acompanhamento_Biopsicossocial.pdf";
-
-                return File(bytes, "application/pdf", filename);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Erro ao baixar PDF de acompanhamento biopsicossocial");
-                return StatusCode(500, "Erro interno ao baixar PDF.");
-            }
-        }
+        public Task<IActionResult> DownloadBiopsychosocialTrackingList(
+            [FromQuery] string state = "",
+            [FromQuery] string city = "",
+            [FromQuery] string schoolID = "",
+            [FromQuery] string searchTerm = "",
+            [FromQuery] string status = "",
+            [FromQuery] string pendingProfessional = "",
+            [FromQuery] int? year = null,
+            [FromQuery] int? month = null,
+            CancellationToken cancellationToken = default)
+            => HandleBiopsychosocialTrackingListAsync(state, city, schoolID, searchTerm, status, pendingProfessional, year, month, download: true, cancellationToken);
     }
 }

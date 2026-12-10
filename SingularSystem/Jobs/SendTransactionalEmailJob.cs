@@ -121,6 +121,33 @@ namespace SingularSystem.Jobs
                 }
             }
 
+            // 1.5. Req 14.9: Aviso_Suporte não deve ser enviado se a BlockedPurchase já foi marcada como devolvida
+            if (request.EmailType == CheckoutEmailType.BlockedPurchaseSupportAlert &&
+                !string.IsNullOrWhiteSpace(request.ExternalOrderId))
+            {
+                var blocked = await _db.BlockedPurchases
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(b => b.ExternalOrderId == request.ExternalOrderId.Trim(), cancellationToken);
+
+                if (blocked is not null && blocked.RefundedAtUtc.HasValue)
+                {
+                    _logger.LogInformation(
+                        "SendTransactionalEmailJob: Aviso_Suporte ignorado para ExternalOrderId={OrderId} porque a compra bloqueada já foi devolvida.",
+                        LogSanitizer.Sanitize(request.ExternalOrderId));
+
+                    await _auditTrail.RecordDiagnosticAsync(
+                        category: CheckoutAuditTrailService.CategoryEmailDispatch,
+                        externalOrderId: request.ExternalOrderId,
+                        auditEventId: request.AuditEventId,
+                        action: dedupAction,
+                        status: "skipped_already_refunded",
+                        message: "Aviso_Suporte ignorado porque a Compra_Bloqueada já está marcada como devolvida.",
+                        logLevel: "Info",
+                        cancellationToken: cancellationToken);
+                    return;
+                }
+            }
+
             // 2. Validação sintática prévia do destinatário (Req 9.3 — malformado → não-transitória, zero retry)
             if (!ProvisioningService.IsValidEmailFormat(request.RecipientEmail))
             {
@@ -138,13 +165,17 @@ namespace SingularSystem.Jobs
 
             var rendered = _templateService.Render(request);
 
-            // 3. Política Polly de retry exponencial (Req 9.1 / 6.5)
+            // 3. Política Polly de retry exponencial (Req 9.1 / 6.5 / 14.5)
             // - E-mails padrão (Welcome/Upgrade/Reactivation/Resend): 5 retries: 30s, 60s, 120s, 240s, 480s (configurável via Checkout:EmailRetry)
             // - E-mail de suspensão (Req 6.5): 3 novas tentativas com intervalo de 60s
+            // - Aviso_Suporte (Req 14.5): Checkout:SupportAlertRetry:Attempts (padrão 5) com backoff exponencial
             var isSuspension = request.EmailType == CheckoutEmailType.Suspension;
+            var isSupportAlert = request.EmailType == CheckoutEmailType.BlockedPurchaseSupportAlert;
             var maxRetries = isSuspension
                 ? 3
-                : Math.Max(1, _options.EmailRetry?.MaxAttempts ?? 5);
+                : isSupportAlert
+                    ? Math.Max(1, _options.SupportAlertRetry?.Attempts ?? 5)
+                    : Math.Max(1, _options.EmailRetry?.MaxAttempts ?? 5);
             var initialDelaySec = isSuspension
                 ? 60
                 : Math.Max(1, _options.EmailRetry?.InitialDelaySeconds ?? 30);
@@ -206,6 +237,19 @@ namespace SingularSystem.Jobs
                         rendered.HtmlBody,
                         isHtml: true);
                 }, cancellationToken);
+
+                if (request.EmailType == CheckoutEmailType.BlockedPurchaseSupportAlert &&
+                    !string.IsNullOrWhiteSpace(request.ExternalOrderId))
+                {
+                    var blockedEntity = await _db.BlockedPurchases
+                        .FirstOrDefaultAsync(b => b.ExternalOrderId == request.ExternalOrderId.Trim(), cancellationToken);
+                    if (blockedEntity is not null && !blockedEntity.SupportAlertSent)
+                    {
+                        blockedEntity.SupportAlertSent = true;
+                        blockedEntity.UpdatedAtUtc = _timeProvider.GetUtcNow().UtcDateTime;
+                        await _db.SaveChangesAsync(cancellationToken);
+                    }
+                }
 
                 await _auditTrail.RecordDiagnosticAsync(
                     category: CheckoutAuditTrailService.CategoryEmailDispatch,
