@@ -240,7 +240,9 @@ namespace SingularSystem.Services
                 audit.Id, adminUserId, revealPii);
 
             var plainJson = _protector.UnprotectToString(audit.EncryptedPayload);
-            var payloadToReturn = revealPii ? plainJson : CheckoutPiiMasker.MaskJsonPayload(plainJson);
+            var payloadToReturn = revealPii
+                ? plainJson
+                : CheckoutAuditFieldAllowlist.ApplyAllowlist(plainJson);
 
             return (audit, payloadToReturn);
         }
