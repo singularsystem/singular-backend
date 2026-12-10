@@ -2,6 +2,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using SingularSystem.Integrations.Checkout;
+using SingularSystem.Models.Entities;
 
 namespace SingularSystem.Services
 {
@@ -51,6 +52,28 @@ namespace SingularSystem.Services
         Task<ProvisioningTransactionResult> ProvisionApprovedOrderInTransactionAsync(
             CheckoutEvent checkoutEvent,
             CancellationToken cancellationToken = default);
+
+        /// <summary>
+        /// Sobrecarga que aceita o resultado da consulta prévia de usuário existente (resolvida uma única vez pelo job
+        /// para decidir Fluxo 1 vs Fluxo 2 antes de avaliar o bloqueio de recompra).
+        /// </summary>
+        Task<ProvisioningTransactionResult> ProvisionApprovedOrderInTransactionAsync(
+            CheckoutEvent checkoutEvent,
+            ApplicationUser? preResolvedExistingUser,
+            bool userAlreadyResolved,
+            CancellationToken cancellationToken = default)
+            => ProvisionApprovedOrderInTransactionAsync(checkoutEvent, cancellationToken);
+
+        /// <summary>
+        /// Provisiona uma compra previamente bloqueada após liberação do Admin (Req 9.8, 9.10):
+        /// mesmo corpo de Fluxo 1/Fluxo 2 e <c>FirstActivatedAt</c>, SEM inserir <c>ProcessedCheckoutEvent</c>
+        /// e SEM chamar <c>PurchaseBlockService</c>. Ações pós-commit (e-mail de primeiro acesso) são
+        /// disparadas via <see cref="ExecutePostCommitActionsAsync"/> após o commit da transação.
+        /// </summary>
+        Task<ProvisioningTransactionResult> ProvisionBlockedPurchaseInTransactionAsync(
+            CheckoutEvent checkoutEvent,
+            CancellationToken cancellationToken = default)
+            => ProvisionApprovedOrderInTransactionAsync(checkoutEvent, cancellationToken);
 
         /// <summary>
         /// Ações pós-commit do Fluxo 1/2: geração do token de primeiro acesso e enfileiramento de e-mail (Req 4.2, 5.1, 5.2, 6.6).
