@@ -9,6 +9,8 @@ using SingularSystem.Extensions;
 using SingularSystem.Interfaces;
 using SingularSystem.Models.Entities;
 using SingularSystem.Services;
+using SingularSystem.Services.Antifraud;
+using SingularSystem.Services.TrialQuota;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Localization;
 using Microsoft.AspNetCore.RateLimiting;
@@ -186,7 +188,8 @@ builder.Services.AddHangfireServer(options =>
         "necksign",
         "signatures",
         CheckoutJobIds.CheckoutQueue,
-        CheckoutJobIds.CheckoutEmailQueue
+        CheckoutJobIds.CheckoutEmailQueue,
+        CheckoutJobIds.CheckoutRetentionQueue
     };
 });
 
@@ -287,6 +290,19 @@ builder.Services.AddMemoryCache();
 builder.Services.AddSingleton<IEmailRateLimiter, EmailRateLimiter>();
 builder.Services.AddScoped<IPublicAccountEmailJob, PublicAccountEmailJob>();
 builder.Services.AddScoped<CheckoutReconcileJob>();
+
+// Garantia de 7 dias e defesas antiabuso (Task 14.1)
+builder.Services.AddTrialWindowService();
+builder.Services.AddTrialQuotaService();
+builder.Services.AddHashCpfService();
+builder.Services.AddRefundRecordService();
+builder.Services.AddRefundSeriesAlertService();
+builder.Services.AddPurchaseBlockService();
+builder.Services.AddBlockedPurchaseReleaseHandler();
+builder.Services.AddBlockedPurchaseReprocessor();
+builder.Services.AddBlockReleaseService();
+builder.Services.AddRetentionCleanupJob();
+builder.Services.AddReprocessBlockedPurchaseJob();
 
 builder.Services.Configure<RequestLocalizationOptions>(options =>
 {
@@ -488,6 +504,14 @@ RecurringJob.AddOrUpdate<CheckoutReconcileJob>(
     CheckoutJobIds.CheckoutQueue,
     x => x.ExecuteAsync(CancellationToken.None),
     "*/5 * * * *"
+);
+
+// Garantia de 7 dias e defesas antiabuso (Task 14.1): limpeza diária de retenção (12 meses) na fila dedicada checkout-retention
+RecurringJob.AddOrUpdate<IRetentionCleanupJob>(
+    CheckoutJobIds.RetentionCleanupRecurringJobId,
+    CheckoutJobIds.CheckoutRetentionQueue,
+    x => x.ExecuteAsync(CancellationToken.None),
+    Cron.Daily
 );
 
 

@@ -50,8 +50,28 @@ namespace SingularSystem.Services
             _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         }
 
+        public Task<ProvisioningTransactionResult> ProvisionApprovedOrderInTransactionAsync(
+            CheckoutEvent checkoutEvent,
+            CancellationToken cancellationToken = default)
+            => ProvisionApprovedOrderInTransactionAsync(
+                checkoutEvent,
+                preResolvedExistingUser: null,
+                userAlreadyResolved: false,
+                cancellationToken: cancellationToken);
+
+        public Task<ProvisioningTransactionResult> ProvisionBlockedPurchaseInTransactionAsync(
+            CheckoutEvent checkoutEvent,
+            CancellationToken cancellationToken = default)
+            => ProvisionApprovedOrderInTransactionAsync(
+                checkoutEvent,
+                preResolvedExistingUser: null,
+                userAlreadyResolved: false,
+                cancellationToken: cancellationToken);
+
         public async Task<ProvisioningTransactionResult> ProvisionApprovedOrderInTransactionAsync(
             CheckoutEvent checkoutEvent,
+            ApplicationUser? preResolvedExistingUser,
+            bool userAlreadyResolved,
             CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(checkoutEvent);
@@ -98,8 +118,9 @@ namespace SingularSystem.Services
                 : now.AddMonths(periodMonths);
 
             // 3. Decisão de fluxo dentro da MESMA transação por e-mail normalizado (Req 4.6)
-            var existingUser = await _db.Users
-                .FirstOrDefaultAsync(u => u.NormalizedEmail == normalizedEmail, cancellationToken);
+            var existingUser = userAlreadyResolved
+                ? preResolvedExistingUser
+                : await _db.Users.FirstOrDefaultAsync(u => u.NormalizedEmail == normalizedEmail, cancellationToken);
 
             if (existingUser is null)
             {
@@ -156,6 +177,7 @@ namespace SingularSystem.Services
                     ExternalPaymentId = checkoutEvent.ExternalOrderId,
                     StartDate = now,
                     EndDate = periodEnd,
+                    FirstActivatedAt = now,
                     CreatedAt = now
                 };
 
