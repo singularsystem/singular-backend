@@ -32,6 +32,7 @@ namespace SingularSystem.Tests.Checkout
         public List<(Guid AuditEventId, CheckoutIdempotencyKey Key, string JobId)> EnqueuedEvents { get; } = new();
         public List<CheckoutEmailDispatchRequest> EnqueuedEmails { get; } = new();
         public List<(string OrderId, Guid AuditEventId, string Reason, int Attempts)> EnqueuedAlerts { get; } = new();
+        public List<(Guid BlockedPurchaseId, string? AdminUserId)> EnqueuedBlockedReprocesses { get; } = new();
         public bool FailNextEventEnqueue { get; set; }
         public Func<Guid, CheckoutIdempotencyKey, Task>? OnEventEnqueuedAsync { get; set; }
 
@@ -57,6 +58,12 @@ namespace SingularSystem.Tests.Checkout
         {
             EnqueuedAlerts.Add((externalOrderId, auditEventId, sanitizedReason, totalAttempts));
             return $"alert-{externalOrderId}";
+        }
+
+        public string EnqueueReprocessBlockedPurchase(Guid blockedPurchaseId, string? adminUserId)
+        {
+            EnqueuedBlockedReprocesses.Add((blockedPurchaseId, adminUserId));
+            return $"reprocess-blocked-{blockedPurchaseId:N}";
         }
     }
 

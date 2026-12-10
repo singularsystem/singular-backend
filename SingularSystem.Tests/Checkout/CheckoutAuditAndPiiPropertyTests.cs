@@ -384,14 +384,14 @@ namespace SingularSystem.Tests.Checkout
                 }
             };
 
-            // 1. Default (reveal=false): PII mascarado + consulta registrada
+            // 1. Default (reveal=false): allowlist (Req 12.1–12.3) mantém apenas campos permitidos e omite Customer.*
             var maskedResp = await controller.GetEventPayload(auditId, reveal: false);
             var maskedOk = Assert.IsType<OkObjectResult>(maskedResp);
             var maskedDto = Assert.IsType<ApiResponse<CheckoutPayloadResponseDto>>(maskedOk.Value).Data!;
             Assert.False(maskedDto.PiiRevealed);
-            Assert.Contains("ma***@escola.edu.br", maskedDto.Payload);
-            Assert.Contains("Maria C. N.", maskedDto.Payload);
+            Assert.Contains("ord-decrypt-001", maskedDto.Payload);
             Assert.DoesNotContain("maria.clara@escola.edu.br", maskedDto.Payload);
+            Assert.DoesNotContain("Maria Clara Nogueira", maskedDto.Payload);
 
             // 2. reveal=true: retorna plaintext + registra log de revelação
             var revealedResp = await controller.GetEventPayload(auditId, reveal: true);
