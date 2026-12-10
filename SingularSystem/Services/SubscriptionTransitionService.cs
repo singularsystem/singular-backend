@@ -1,0 +1,240 @@
+using System;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+using SingularSystem.Domain.Plans;
+using SingularSystem.Domain.Plans.Enums;
+using SingularSystem.Integrations.Checkout;
+using SingularSystem.Models.Entities;
+
+namespace SingularSystem.Services
+{
+    /// <summary>
+    /// Serviço de transições de assinatura autorizadas por eventos de pagamento (Req 1.3, 6.1–6.6).
+    /// - Estorno / chargeback / cancelamento → <c>Suspended</c>, preservando integralmente todos os dados do tenant.
+    /// - Renovação → recalcula <c>EndDate = StartDate + período</c> e transiciona <c>PastDue → Active</c>
+    ///   (sentido inverso do <see cref="SubscriptionExpirationService"/> do Módulo 3).
+    /// - Não reimplementa travas 402/403 (reutiliza <c>SubscriptionStatusLockFilter</c> e <c>[PlanFeatureAuthorize]</c> do M3).
+    /// </summary>
+    public sealed class SubscriptionTransitionService : ISubscriptionTransitionService
+    {
+        private readonly AppDbContext _db;
+        private readonly UserManager<ApplicationUser> _userManager;
+        private readonly ICheckoutProductPlanResolver _planResolver;
+        private readonly ILogger<SubscriptionTransitionService> _logger;
+
+        public SubscriptionTransitionService(
+            AppDbContext db,
+            UserManager<ApplicationUser> userManager,
+            ICheckoutProductPlanResolver planResolver,
+            ILogger<SubscriptionTransitionService> logger)
+        {
+            _db = db ?? throw new ArgumentNullException(nameof(db));
+            _userManager = userManager ?? throw new ArgumentNullException(nameof(userManager));
+            _planResolver = planResolver ?? throw new ArgumentNullException(nameof(planResolver));
+            _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        }
+
+        public async Task<SubscriptionTransitionResult> SuspendSubscriptionInTransactionAsync(
+            CheckoutEvent checkoutEvent,
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(checkoutEvent);
+
+            var (subscription, ownerUser) = await LocateSubscriptionAsync(checkoutEvent, cancellationToken);
+            if (subscription is null)
+            {
+                // Req 6.3: estorno/cancelamento sem assinatura correspondente → auditoria, zero efeito, 200 ao gateway.
+                _logger.LogInformation(
+                    "SubscriptionTransitionService: nenhuma assinatura localizada para ExternalOrderId={OrderId} (evento {EventType}). Nenhum efeito aplicado.",
+                    checkoutEvent.ExternalOrderId, checkoutEvent.EventType);
+
+                return new SubscriptionTransitionResult(
+                    SubscriptionMatched: false,
+                    TenantId: null,
+                    RecipientEmail: null,
+                    RecipientName: null,
+                    PlanName: null,
+                    Reason: null);
+            }
+
+            // Req 6.1: Active ou PastDue → Suspended (nunca exclui dados do tenant — Req 6.2).
+            if (subscription.Status == SubscriptionStatus.Active || subscription.Status == SubscriptionStatus.PastDue)
+            {
+                subscription.Status = SubscriptionStatus.Suspended;
+                subscription.UpdatedAt = DateTime.UtcNow;
+            }
+
+            var reason = checkoutEvent.EventType switch
+            {
+                CheckoutEventType.OrderRefunded => "Estorno de pagamento confirmado pelo gateway.",
+                CheckoutEventType.Chargeback => "Contestação de cobrança (chargeback) registrada pelo gateway.",
+                CheckoutEventType.SubscriptionCanceled => "Cancelamento de assinatura confirmado pelo gateway.",
+                CheckoutEventType.SubscriptionTrialCanceled => "Cancelamento do teste grátis confirmado pelo gateway.",
+                _ => "Assinatura suspensa por evento financeiro."
+            };
+
+            return new SubscriptionTransitionResult(
+                SubscriptionMatched: true,
+                TenantId: subscription.TenantId,
+                RecipientEmail: ownerUser?.Email ?? (string.IsNullOrWhiteSpace(checkoutEvent.BuyerEmail) ? null : checkoutEvent.BuyerEmail),
+                RecipientName: ownerUser?.FullName ?? checkoutEvent.BuyerName,
+                PlanName: subscription.PlanType.ToString(),
+                Reason: reason);
+        }
+
+        public async Task<SubscriptionTransitionResult> RenewSubscriptionInTransactionAsync(
+            CheckoutEvent checkoutEvent,
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(checkoutEvent);
+
+            var (subscription, ownerUser) = await LocateSubscriptionAsync(checkoutEvent, cancellationToken);
+            if (subscription is null)
+            {
+                _logger.LogInformation(
+                    "SubscriptionTransitionService: nenhuma assinatura localizada para renovação ExternalOrderId={OrderId}.",
+                    checkoutEvent.ExternalOrderId);
+
+                return new SubscriptionTransitionResult(false, null, null, null, null, null);
+            }
+
+            var mapping = !string.IsNullOrWhiteSpace(checkoutEvent.ProductId)
+                ? await _planResolver.ResolveAsync(checkoutEvent.Gateway, checkoutEvent.ProductId, cancellationToken)
+                : null;
+
+            // Sem mapeamento (payload sem product_id ou produto não mapeado), preserva o período
+            // anterior da própria assinatura em vez de cair para 1 mês (evita encurtar planos
+            // trimestrais/anuais na renovação).
+            int periodMonths;
+            var resolvedPeriod = CheckoutPeriodResolver.Resolve(mapping, checkoutEvent);
+            if (resolvedPeriod.HasValue)
+            {
+                periodMonths = resolvedPeriod.Value;
+            }
+            else
+            {
+                periodMonths = InferPreviousPeriodMonths(subscription);
+                _logger.LogWarning(
+                    "SubscriptionTransitionService: renovação sem mapeamento de produto (ProductId='{ProductId}'); usando período anterior de {PeriodMonths} mês(es).",
+                    checkoutEvent.ProductId,
+                    periodMonths);
+            }
+            var now = DateTime.UtcNow;
+
+            // Req 1.3: recalcular EndDate como StartDate + período do plano e transicionar PastDue → Active
+            subscription.StartDate = now;
+            subscription.EndDate = subscription.StartDate.AddMonths(periodMonths);
+            if (subscription.Status == SubscriptionStatus.PastDue || subscription.Status == SubscriptionStatus.Suspended)
+            {
+                subscription.Status = SubscriptionStatus.Active;
+            }
+            subscription.UpdatedAt = now;
+
+            return new SubscriptionTransitionResult(
+                SubscriptionMatched: true,
+                TenantId: subscription.TenantId,
+                RecipientEmail: ownerUser?.Email ?? checkoutEvent.BuyerEmail,
+                RecipientName: ownerUser?.FullName ?? checkoutEvent.BuyerName,
+                PlanName: subscription.PlanType.ToString(),
+                Reason: "Renovação de assinatura confirmada.");
+        }
+
+        public async Task<SubscriptionTransitionResult> MarkPastDueInTransactionAsync(
+            CheckoutEvent checkoutEvent,
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(checkoutEvent);
+
+            var (subscription, ownerUser) = await LocateSubscriptionAsync(checkoutEvent, cancellationToken);
+            if (subscription is null)
+            {
+                return new SubscriptionTransitionResult(false, null, null, null, null, null);
+            }
+
+            if (subscription.Status == SubscriptionStatus.Active)
+            {
+                subscription.Status = SubscriptionStatus.PastDue;
+                subscription.UpdatedAt = DateTime.UtcNow;
+            }
+
+            return new SubscriptionTransitionResult(
+                SubscriptionMatched: true,
+                TenantId: subscription.TenantId,
+                RecipientEmail: ownerUser?.Email ?? checkoutEvent.BuyerEmail,
+                RecipientName: ownerUser?.FullName ?? checkoutEvent.BuyerName,
+                PlanName: subscription.PlanType.ToString(),
+                Reason: "Pagamento de assinatura em atraso.");
+        }
+
+        /// <summary>
+        /// Duração aproximada (em meses, 1..12) do período atual da assinatura. Usada apenas quando
+        /// a renovação não traz produto mapeado. Períodos curtos (ex.: teste grátis de 7 dias) = 1 mês.
+        /// </summary>
+        internal static int InferPreviousPeriodMonths(PlanSubscription subscription)
+        {
+            if (subscription.EndDate is null || subscription.EndDate.Value <= subscription.StartDate)
+            {
+                return 1;
+            }
+
+            var days = (subscription.EndDate.Value - subscription.StartDate).TotalDays;
+            var months = (int)Math.Round(days / 30.4375, MidpointRounding.AwayFromZero);
+            return Math.Clamp(months, 1, 12);
+        }
+
+        private async Task<(PlanSubscription? Subscription, ApplicationUser? Owner)> LocateSubscriptionAsync(
+            CheckoutEvent checkoutEvent,
+            CancellationToken cancellationToken)
+        {
+            PlanSubscription? subscription = null;
+
+            if (!string.IsNullOrWhiteSpace(checkoutEvent.ExternalOrderId))
+            {
+                subscription = await _db.PlanSubscriptions
+                    .Where(s => s.ExternalPaymentId == checkoutEvent.ExternalOrderId)
+                    .OrderByDescending(s => s.CreatedAt)
+                    .FirstOrDefaultAsync(cancellationToken);
+            }
+
+            // Teste grátis: a assinatura criada no trial guarda o subscription_id em ExternalPaymentId;
+            // cobranças futuras chegam com order_id novo mas o mesmo subscription_id.
+            if (subscription is null && !string.IsNullOrWhiteSpace(checkoutEvent.ExternalSubscriptionId))
+            {
+                subscription = await _db.PlanSubscriptions
+                    .Where(s => s.ExternalPaymentId == checkoutEvent.ExternalSubscriptionId)
+                    .OrderByDescending(s => s.CreatedAt)
+                    .FirstOrDefaultAsync(cancellationToken);
+            }
+
+            ApplicationUser? owner = null;
+            if (subscription is not null)
+            {
+                owner = await _db.Users
+                    .FirstOrDefaultAsync(u => u.TenantId == subscription.TenantId || u.Id == subscription.TenantId, cancellationToken);
+                return (subscription, owner);
+            }
+
+            if (!string.IsNullOrWhiteSpace(checkoutEvent.BuyerEmail))
+            {
+                var normalizedEmail = _userManager.NormalizeEmail(checkoutEvent.BuyerEmail.Trim());
+                owner = await _db.Users
+                    .FirstOrDefaultAsync(u => u.NormalizedEmail == normalizedEmail, cancellationToken);
+
+                if (owner is not null)
+                {
+                    var tenantId = string.IsNullOrWhiteSpace(owner.TenantId) ? owner.Id : owner.TenantId;
+                    subscription = await _db.PlanSubscriptions
+                        .Where(s => s.TenantId == tenantId)
+                        .OrderByDescending(s => s.CreatedAt)
+                        .FirstOrDefaultAsync(cancellationToken);
+                }
+            }
+
+            return (subscription, owner);
+        }
+    }
+}

@@ -32,7 +32,7 @@ namespace SingularSystem.Security
         };
 
         private static readonly Regex TokenRegex = new(
-            @"(?i)(bearer\s+[a-zA-Z0-9_\-\.]+)|([a-f0-9]{32,64})|(\b[A-Za-z0-9+/=]{40,}\b)",
+            @"(?i)(bearer\s+[a-zA-Z0-9_\-\.]+)|([a-f0-9]{32,64})|((?<![A-Za-z0-9+/=])[A-Za-z0-9+/]{38,}[A-Za-z0-9+/=]{2,}(?![A-Za-z0-9+/=]))",
             RegexOptions.Compiled);
 
         private static readonly Regex JsonSensitiveFieldRegex = new(
@@ -40,7 +40,7 @@ namespace SingularSystem.Security
             RegexOptions.Compiled);
 
         private static readonly Regex KeyValueSensitiveRegex = new(
-            @"(?i)\b(?<key>password|senha|token|secret|segredo|apikey|api_key|jwt|cpf|laudo)\b[\s:=]+""?(?<val>[^\s,""';]+)""?",
+            @"(?i)\b(?<key>[a-zA-Z0-9_]*(?:password|senha|token|secret|segredo|apikey|api_key|jwt|cpf|laudo)[a-zA-Z0-9_]*)\s*[:=]\s*""?(?<val>[^\s,""';]+)""?",
             RegexOptions.Compiled);
 
         private static readonly Regex EmailRegex = new(

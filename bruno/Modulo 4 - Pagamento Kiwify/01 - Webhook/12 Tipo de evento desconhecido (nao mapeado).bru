@@ -1,0 +1,46 @@
+meta {
+  name: 12 Tipo de evento desconhecido (nao mapeado)
+  type: http
+  seq: 12
+}
+
+post {
+  url: {{baseUrl}}/api/v1/integrations/checkout/webhook?signature={{signature}}
+  body: text
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+}
+
+body:text {
+  {{rawBody}}
+}
+
+script:pre-request {
+  const CryptoJS = require("crypto-js");
+
+  const body = JSON.stringify({
+    order_id: "bru-unk-" + Date.now(),
+    webhook_event_type: "pix_created",
+    order_status: "waiting_payment",
+    Customer: { email: "pix@singularsystem.com.br" },
+    product_id: bru.getEnvVar("productStandard")
+  });
+
+  const signature = CryptoJS.HmacSHA1(body, bru.getEnvVar("webhookToken")).toString(CryptoJS.enc.Hex);
+
+  bru.setVar("rawBody", body);
+  bru.setVar("signature", signature);
+}
+
+assert {
+  res.status: eq 200
+  res.body.success: eq true
+}
+
+docs {
+  Evento fora da lista fechada (pix_created). Esperado: 200 e nenhum provisionamento.
+  Fica uma linha de auditoria com Result "nao-mapeado".
+}

@@ -1,0 +1,51 @@
+meta {
+  name: 13 Produto sem mapeamento (falha terminante)
+  type: http
+  seq: 13
+}
+
+post {
+  url: {{baseUrl}}/api/v1/integrations/checkout/webhook?signature={{signature}}
+  body: text
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+}
+
+body:text {
+  {{rawBody}}
+}
+
+script:pre-request {
+  const CryptoJS = require("crypto-js");
+
+  const orderId = "bru-nomap-" + Date.now();
+  bru.setVar("failedOrderId", orderId);
+
+  const body = JSON.stringify({
+    order_id: orderId,
+    webhook_event_type: "order_approved",
+    order_status: "paid",
+    Customer: { email: "semmapa@singularsystem.com.br" },
+    product_id: "produto-que-nao-existe"
+  });
+
+  const signature = CryptoJS.HmacSHA1(body, bru.getEnvVar("webhookToken")).toString(CryptoJS.enc.Hex);
+
+  bru.setVar("rawBody", body);
+  bru.setVar("signature", signature);
+}
+
+assert {
+  res.status: eq 200
+}
+
+docs {
+  O webhook aceita (200), mas o job falha de forma nao-transitoria porque o produto nao esta mapeado.
+  Esperado apos o job:
+  - Nenhum usuario criado, nenhuma tentativa de retry.
+  - No painel, o evento aparece com ProcessingStatus "falha" (filtro status=falha).
+  Depois de cadastrar o produto em CheckoutProductPlanMap, use `02 - Painel de Auditoria / Reprocessar evento`.
+}

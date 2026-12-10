@@ -1,0 +1,51 @@
+meta {
+  name: 04 Cancelamento (suspensao)
+  type: http
+  seq: 4
+}
+
+post {
+  url: {{baseUrl}}/api/v1/integrations/checkout/webhook?signature={{signature}}
+  body: text
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+}
+
+body:text {
+  {{rawBody}}
+}
+
+script:pre-request {
+  const CryptoJS = require("crypto-js");
+
+  // A assinatura e localizada por ExternalPaymentId = order_id (ultimo pedido aprovado) ou pelo e-mail.
+  const body = JSON.stringify({
+    order_id: bru.getVar("orderId"),
+    webhook_event_type: "subscription_canceled",
+    Customer: { email: bru.getEnvVar("buyerEmail") }
+  });
+
+  const signature = CryptoJS.HmacSHA1(body, bru.getEnvVar("webhookToken")).toString(CryptoJS.enc.Hex);
+
+  bru.setVar("rawBody", body);
+  bru.setVar("signature", signature);
+}
+
+assert {
+  res.status: eq 200
+  res.body.success: eq true
+}
+
+docs {
+  Cancelamento da assinatura. Usa o `orderId` do ultimo request de compra (01 ou 03).
+
+  Esperado apos o job:
+  - PlanSubscription.Status = Suspended. Nenhum dado do tenant e apagado.
+  - E-mail de suspensao enviado.
+  - Logado como esse usuario, criar aluno ou editar dados retorna 402/403 (travas do Modulo 3); leitura continua.
+
+  Para testar estorno ou chargeback, troque `webhook_event_type` por `order_refunded` ou `chargeback`.
+}

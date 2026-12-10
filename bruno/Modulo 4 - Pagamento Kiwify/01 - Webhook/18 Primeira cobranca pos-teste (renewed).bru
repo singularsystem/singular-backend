@@ -1,0 +1,55 @@
+meta {
+  name: 18 Primeira cobranca pos-teste (renewed)
+  type: http
+  seq: 18
+}
+
+post {
+  url: {{baseUrl}}/api/v1/integrations/checkout/webhook?signature={{signature}}
+  body: text
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+}
+
+body:text {
+  {{rawBody}}
+}
+
+script:pre-request {
+  const CryptoJS = require("crypto-js");
+
+  const subscriptionId = bru.getVar("subscriptionId");
+
+  const body = JSON.stringify({
+    order_id: "bru-charge-" + Date.now(),
+    webhook_event_type: "subscription_renewed",
+    order_status: "paid",
+    subscription_id: subscriptionId,
+    Customer: { email: bru.getEnvVar("buyerEmail"), full_name: "Comprador de Teste" },
+    Product: { product_id: bru.getEnvVar("productStandard") },
+    Subscription: { id: subscriptionId }
+  });
+
+  const signature = CryptoJS.HmacSHA1(body, bru.getEnvVar("webhookToken")).toString(CryptoJS.enc.Hex);
+
+  bru.setVar("rawBody", body);
+  bru.setVar("signature", signature);
+}
+
+assert {
+  res.status: eq 200
+  res.body.success: eq true
+}
+
+docs {
+  Primeira cobranca depois do teste gratis: order_id NOVO, mesmo subscription_id do request 16.
+  Rode depois do 16 (e sem o 17).
+
+  Esperado apos o job:
+  - A mesma PlanSubscription do teste e renovada (localizada por subscription_id).
+  - Status Active, StartDate = agora, EndDate = StartDate + periodo do plano.
+  - Nenhuma assinatura ou usuario novo; nenhum e-mail novo de primeiro acesso.
+}

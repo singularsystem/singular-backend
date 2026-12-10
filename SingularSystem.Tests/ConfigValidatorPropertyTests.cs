@@ -29,7 +29,8 @@ namespace SingularSystem.Tests
             "Smtp:Password",
             "Smtp:FromAddress",
             "IntegrationSettings:ApiKey",
-            "PublicValidation:BaseUrl"
+            "PublicValidation:BaseUrl",
+            "Checkout:Kiwify:WebhookToken"
         };
 
         private static Dictionary<string, string?> CreateValidConfigDict()
@@ -53,7 +54,8 @@ namespace SingularSystem.Tests
                 ["Smtp:Password"] = "smtp-secret-pass",
                 ["Smtp:FromAddress"] = "noreply@singularsystem.com.br",
                 ["IntegrationSettings:ApiKey"] = "singular_system_integration_key_2026",
-                ["PublicValidation:BaseUrl"] = "https://app.singularsystem.com.br"
+                ["PublicValidation:BaseUrl"] = "https://app.singularsystem.com.br",
+                ["Checkout:Kiwify:WebhookToken"] = "kiwify_webhook_secret_token_2026"
             };
         }
 

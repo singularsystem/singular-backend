@@ -1,0 +1,60 @@
+meta {
+  name: 07 Compra plano Empresa (ClinicAdmin + MaxUsers)
+  type: http
+  seq: 7
+}
+
+post {
+  url: {{baseUrl}}/api/v1/integrations/checkout/webhook?signature={{signature}}
+  body: text
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+}
+
+body:text {
+  {{rawBody}}
+}
+
+script:pre-request {
+  const CryptoJS = require("crypto-js");
+
+  const orderId = "bru-emp-" + Date.now();
+  bru.setVar("orderId", orderId);
+
+  // E-mail proprio para nao virar Fluxo 2 sobre o comprador Standard.
+  const empresaEmail = "empresa." + Date.now() + "@singularsystem.com.br";
+  bru.setVar("empresaEmail", empresaEmail);
+
+  const body = JSON.stringify({
+    order_id: orderId,
+    webhook_event_type: "order_approved",
+    order_status: "paid",
+    Customer: { email: empresaEmail, full_name: "Clinica de Teste" },
+    product_id: bru.getEnvVar("productEmpresa"),
+    max_users: 5
+  });
+
+  const signature = CryptoJS.HmacSHA1(body, bru.getEnvVar("webhookToken")).toString(CryptoJS.enc.Hex);
+
+  bru.setVar("rawBody", body);
+  bru.setVar("signature", signature);
+}
+
+assert {
+  res.status: eq 200
+  res.body.success: eq true
+}
+
+docs {
+  Fluxo 1 com plano Empresa (B2B).
+
+  Esperado apos o job:
+  - Usuario novo com role SchoolAdmin (substitui ClinicAdmin apos Migration_Roles_Checkout).
+  - PlanSubscription Active, PlanType Empresa (3), QuotaDocuments 0 (ilimitado), MaxUsers = 5 (valor do payload).
+  - E-mail de boas-vindas enviado para o e-mail guardado em `empresaEmail`.
+
+  O campo `max_users` precisa ser configurado no produto do Kiwify pela Neck System; aqui ele e simulado no payload.
+}

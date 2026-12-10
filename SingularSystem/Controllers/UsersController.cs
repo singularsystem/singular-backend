@@ -994,6 +994,7 @@ namespace SingularSystem.Controllers
                         userResponse.PlanType = subscription.PlanType.ToString();
                         userResponse.PlanStatus = subscription.Status.ToString();
                         userResponse.QuotaDocuments = subscription.QuotaDocuments;
+                        userResponse.PlanEndDate = subscription.EndDate;
                         var quota = await _planService.CheckStudentQuotaAsync(targetTenantId);
                         userResponse.QuotaUsed = quota.Current;
                     }

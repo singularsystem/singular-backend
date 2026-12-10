@@ -1,0 +1,57 @@
+meta {
+  name: 17 Teste gratis cancelado (trial_canceled)
+  type: http
+  seq: 17
+}
+
+post {
+  url: {{baseUrl}}/api/v1/integrations/checkout/webhook?signature={{signature}}
+  body: text
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+}
+
+body:text {
+  {{rawBody}}
+}
+
+script:pre-request {
+  const CryptoJS = require("crypto-js");
+
+  const subscriptionId = bru.getVar("subscriptionId");
+
+  const body = JSON.stringify({
+    webhook_event_type: "subscription_trial_canceled",
+    order_id: null,
+    order_ref: null,
+    order_status: "canceled",
+    subscription_id: subscriptionId,
+    Customer: { email: bru.getEnvVar("buyerEmail"), full_name: "Comprador de Teste" },
+    Product: { product_id: bru.getEnvVar("productStandard") },
+    Subscription: { id: subscriptionId }
+  });
+
+  const signature = CryptoJS.HmacSHA1(body, bru.getEnvVar("webhookToken")).toString(CryptoJS.enc.Hex);
+
+  bru.setVar("rawBody", body);
+  bru.setVar("signature", signature);
+}
+
+assert {
+  res.status: eq 200
+  res.body.success: eq true
+}
+
+docs {
+  Cancelamento durante o teste gratis. Rode depois do request 16.
+  ATENCAO: suspende a assinatura. Para testar a primeira cobranca (request 18), rode o 16 de novo
+  (gera um subscription_id novo) e pule este.
+
+  Esperado apos o job:
+  - PlanSubscription Status = Suspended (mesma transicao de subscription_canceled).
+  - E-mail de suspensao enviado.
+  - Se nenhuma assinatura for localizada: 200, zero efeito, so auditoria.
+}
