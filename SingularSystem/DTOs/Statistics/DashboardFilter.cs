@@ -12,5 +12,19 @@
         public string? Disability { get; set; }
         public int? Month { get; set; }
         public int? Year { get; set; }
+
+        public DashboardFilter CloneWith(string? state, string? city, Guid? schoolId) => new()
+        {
+            Sex = Sex,
+            State = state,
+            City = city,
+            SchoolID = schoolId,
+            MinimalAge = MinimalAge,
+            MaximumAge = MaximumAge,
+            RegistrationType = RegistrationType,
+            Disability = Disability,
+            Month = Month,
+            Year = Year
+        };
     }
 }

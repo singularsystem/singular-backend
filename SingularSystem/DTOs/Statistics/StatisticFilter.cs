@@ -10,5 +10,17 @@
         public string? RegistrationType { get; set; }
         public string? Disability { get; set; }
         public string? State { get; set; }
+
+        public StatisticFilter CloneWith(string? state, string? city, Guid? schoolId) => new()
+        {
+            Sex = Sex,
+            City = city,
+            SchoolID = schoolId,
+            Year = Year,
+            AgeGroup = AgeGroup,
+            RegistrationType = RegistrationType,
+            Disability = Disability,
+            State = state
+        };
     }
 }

@@ -3,6 +3,7 @@ using DinkToPdf;
 using DinkToPdf.Contracts;
 using SingularSystem.Configuration;
 using SingularSystem.Controllers;
+using SingularSystem.Domain.Statistics;
 using SingularSystem.Security;
 using SingularSystem.Extensions;
 using SingularSystem.Interfaces;
@@ -219,6 +220,8 @@ builder.Services.AddScoped<ApiKeyProtector>();
 builder.Services.AddScoped<IMunicipalityNeckBookKeyResolver, MunicipalityNeckBookKeyResolver>();
 builder.Services.AddScoped<NeckBookPayloadAssembler>();
 builder.Services.AddPlanServices();
+builder.Services.AddScoped<IDashboardStatisticsPolicy, DashboardStatisticsPolicy>();
+builder.Services.AddScoped<IDashboardTenantReader, DashboardTenantReader>();
 
 builder.Services.Configure<RequestLocalizationOptions>(options =>
 {
