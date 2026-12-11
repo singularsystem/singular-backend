@@ -122,6 +122,7 @@ namespace SingularSystem.Extensions
                     MaxUsers = 0,
                     ExternalPaymentId = "pay_std_active_001",
                     StartDate = DateTime.UtcNow,
+                    EndDate = DateTime.UtcNow.AddDays(30),
                     CreatedAt = DateTime.UtcNow
                 });
             }
@@ -233,6 +234,7 @@ namespace SingularSystem.Extensions
                     MaxUsers = 0,
                     ExternalPaymentId = "pay_std_pastdue_002",
                     StartDate = DateTime.UtcNow.AddDays(-40),
+                    EndDate = DateTime.UtcNow.AddDays(-10),
                     CreatedAt = DateTime.UtcNow.AddDays(-40)
                 });
             }
@@ -277,6 +279,7 @@ namespace SingularSystem.Extensions
                     MaxUsers = 0,
                     ExternalPaymentId = "pay_std_suspended_003",
                     StartDate = DateTime.UtcNow.AddDays(-60),
+                    EndDate = DateTime.UtcNow.AddDays(-30),
                     CreatedAt = DateTime.UtcNow.AddDays(-60)
                 });
             }
@@ -321,6 +324,7 @@ namespace SingularSystem.Extensions
                     MaxUsers = 0,
                     ExternalPaymentId = "pay_gld_active_004",
                     StartDate = DateTime.UtcNow,
+                    EndDate = DateTime.UtcNow.AddDays(30),
                     CreatedAt = DateTime.UtcNow
                 });
             }
@@ -365,6 +369,7 @@ namespace SingularSystem.Extensions
                     MaxUsers = 3,
                     ExternalPaymentId = "pay_emp_active_005",
                     StartDate = DateTime.UtcNow,
+                    EndDate = DateTime.UtcNow.AddDays(30),
                     CreatedAt = DateTime.UtcNow
                 });
             }
@@ -544,6 +549,7 @@ namespace SingularSystem.Extensions
                     MaxUsers = 0,
                     ExternalPaymentId = "pay_std_vizinho_007",
                     StartDate = DateTime.UtcNow,
+                    EndDate = DateTime.UtcNow.AddDays(30),
                     CreatedAt = DateTime.UtcNow
                 });
             }

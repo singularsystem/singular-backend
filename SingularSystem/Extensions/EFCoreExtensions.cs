@@ -1,4 +1,5 @@
-﻿using SingularSystem.Models.Entities;
+﻿using SingularSystem.Infrastructure.Interceptors;
+using SingularSystem.Models.Entities;
 using Microsoft.EntityFrameworkCore;
 
 namespace SingularSystem.Extensions
@@ -7,13 +8,20 @@ namespace SingularSystem.Extensions
     {
         public static IServiceCollection InjectDbContext(this IServiceCollection services, IConfiguration config)
         {
-            services.AddDbContext<AppDbContext>(options =>
+            services.AddSingleton(ConcurrencyStampInterceptor.Instance);
+            services.AddSingleton(AdminAuditImmutabilityInterceptor.Instance);
+
+            services.AddDbContext<AppDbContext>((sp, options) =>
                     options.UseSqlServer(
                         config.GetConnectionString("DefaultConnection"),
                         sqlOptions =>
                         {
                             sqlOptions.CommandTimeout(120);
                         }
+                    )
+                    .AddInterceptors(
+                        sp.GetRequiredService<ConcurrencyStampInterceptor>(),
+                        sp.GetRequiredService<AdminAuditImmutabilityInterceptor>()
                     )
             );
 

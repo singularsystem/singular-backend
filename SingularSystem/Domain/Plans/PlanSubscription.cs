@@ -19,5 +19,6 @@ namespace SingularSystem.Domain.Plans
         public DateTime? FirstActivatedAt { get; set; }
         public DateTime CreatedAt { get; set; }
         public DateTime? UpdatedAt { get; set; }
+        public Guid ConcurrencyStamp { get; set; }
     }
 }

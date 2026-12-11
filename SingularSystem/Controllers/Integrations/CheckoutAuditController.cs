@@ -11,6 +11,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using SingularSystem.Configuration;
+using SingularSystem.Filters;
 using SingularSystem.Integrations.Checkout;
 using SingularSystem.Jobs;
 using SingularSystem.Models;
@@ -732,6 +733,7 @@ namespace SingularSystem.Controllers.Integrations
         /// respeitando a idempotência da Fase 2 e preservando a imutabilidade dos registros de auditoria.
         /// </summary>
         [HttpPost("{id:guid}/reprocess")]
+        [AdminAudited("ReprocessCheckoutEvent")]
         public async Task<IActionResult> ReprocessEvent(
             Guid id,
             CancellationToken cancellationToken = default)

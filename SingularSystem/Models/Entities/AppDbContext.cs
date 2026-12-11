@@ -1,10 +1,15 @@
-﻿using SingularSystem.Domain.Plans;
+﻿using SingularSystem.Domain.Audit;
+using SingularSystem.Domain.Idempotency;
+using SingularSystem.Domain.Plans;
+using SingularSystem.Infrastructure.Interceptors;
 using SingularSystem.Interfaces;
 using SingularSystem.Models;
 using SingularSystem.Models.Configurations;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 using System.Reflection;
 
 namespace SingularSystem.Models.Entities
@@ -12,6 +17,30 @@ namespace SingularSystem.Models.Entities
     public class AppDbContext : IdentityDbContext<ApplicationUser>
     {
         public AppDbContext(DbContextOptions<AppDbContext> options) : base(options) { }
+
+        protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
+        {
+            var existingInterceptors = optionsBuilder.Options
+                .FindExtension<CoreOptionsExtension>()?
+                .Interceptors;
+
+            var interceptorsToAdd = new List<IInterceptor>();
+            if (existingInterceptors is null || !existingInterceptors.OfType<ConcurrencyStampInterceptor>().Any())
+            {
+                interceptorsToAdd.Add(ConcurrencyStampInterceptor.Instance);
+            }
+            if (existingInterceptors is null || !existingInterceptors.OfType<AdminAuditImmutabilityInterceptor>().Any())
+            {
+                interceptorsToAdd.Add(AdminAuditImmutabilityInterceptor.Instance);
+            }
+
+            if (interceptorsToAdd.Count > 0)
+            {
+                optionsBuilder.AddInterceptors(interceptorsToAdd);
+            }
+
+            base.OnConfiguring(optionsBuilder);
+        }
 
         public DbSet<Student> Students { get; set; }
         public DbSet<School> Schools { get; set; }
@@ -97,6 +126,10 @@ namespace SingularSystem.Models.Entities
         public DbSet<RefundSeriesAlert> RefundSeriesAlerts { get; set; }
         public DbSet<BlockedPurchase> BlockedPurchases { get; set; }
         public DbSet<BlockReleaseGrant> BlockReleaseGrants { get; set; }
+
+        // Módulo 5 — Painel Admin da Plataforma
+        public DbSet<AdminAuditEvent> AdminAuditEvents { get; set; }
+        public DbSet<AdminIdempotencyKey> AdminIdempotencyKeys { get; set; }
 
         private static void ApplySoftDeleteQueryFilter<TEntity>(ModelBuilder modelBuilder)
         where TEntity : class, ISoftDelete
@@ -738,6 +771,7 @@ namespace SingularSystem.Models.Entities
                 entity.Property(e => e.ExternalPaymentId).HasMaxLength(255);
                 entity.Property(e => e.PlanType).HasConversion<int>();
                 entity.Property(e => e.Status).HasConversion<int>();
+                entity.Property(e => e.ConcurrencyStamp).IsConcurrencyToken();
                 entity.HasIndex(e => new { e.TenantId, e.Status });
             });
 
@@ -944,6 +978,38 @@ namespace SingularSystem.Models.Entities
 
                 entity.HasIndex(e => new { e.HashCpf, e.GrantedAtUtc })
                       .IsDescending(false, true);
+            });
+            #endregion
+
+            #region MODULE 5 — PAINEL ADMIN DA PLATAFORMA
+            modelBuilder.Entity<AdminAuditEvent>(entity =>
+            {
+                entity.ToTable("AdminAuditEvents");
+                entity.HasKey(e => e.Id);
+                entity.Property(e => e.OccurredAtUtc).IsRequired();
+                entity.Property(e => e.ActorUserId).IsRequired().HasMaxLength(450);
+                entity.Property(e => e.ActorEmail).IsRequired().HasMaxLength(256);
+                entity.Property(e => e.TenantId).IsRequired().HasMaxLength(450);
+                entity.Property(e => e.Action).IsRequired().HasMaxLength(100);
+                entity.Property(e => e.Reason).IsRequired().HasMaxLength(500);
+                entity.Property(e => e.CorrelationId).IsRequired().HasMaxLength(128);
+
+                entity.HasIndex(e => new { e.TenantId, e.OccurredAtUtc });
+                entity.HasIndex(e => e.OccurredAtUtc);
+            });
+
+            modelBuilder.Entity<AdminIdempotencyKey>(entity =>
+            {
+                entity.ToTable("AdminIdempotencyKeys");
+                entity.HasKey(e => e.Id);
+                entity.Property(e => e.Key).IsRequired().HasMaxLength(200);
+                entity.Property(e => e.Route).IsRequired().HasMaxLength(300);
+                entity.Property(e => e.ActorUserId).IsRequired().HasMaxLength(450);
+                entity.Property(e => e.BodyHash).IsRequired().HasMaxLength(64);
+                entity.Property(e => e.State).IsRequired().HasMaxLength(32);
+                entity.Property(e => e.CreatedAtUtc).IsRequired();
+
+                entity.HasIndex(e => new { e.Key, e.Route, e.ActorUserId }).IsUnique();
             });
             #endregion
             #endregion

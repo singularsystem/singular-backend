@@ -265,6 +265,7 @@ builder.Services.AddScoped<ApiKeyProtector>();
 builder.Services.AddScoped<IMunicipalityNeckBookKeyResolver, MunicipalityNeckBookKeyResolver>();
 builder.Services.AddScoped<NeckBookPayloadAssembler>();
 builder.Services.AddPlanServices();
+builder.Services.AddAdminPanelServices();
 builder.Services.AddScoped<IDashboardStatisticsPolicy, DashboardStatisticsPolicy>();
 builder.Services.AddScoped<IDashboardTenantReader, DashboardTenantReader>();
 

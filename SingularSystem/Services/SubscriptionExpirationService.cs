@@ -53,26 +53,53 @@ namespace SingularSystem.Services
 
         public async Task<(int Expired, int Suspended)> ProcessExpirationsCoreAsync(AppDbContext db, DateTime now, CancellationToken cancellationToken = default)
         {
-            // Active -> PastDue
-            var toExpire = await db.PlanSubscriptions
-                .Where(s => s.Status == SubscriptionStatus.Active && s.EndDate < now)
-                .ToListAsync(cancellationToken);
-            foreach (var sub in toExpire)
-                sub.Status = SubscriptionStatus.PastDue;
+            const int maxAttempts = 3;
 
-            // PastDue -> Suspended (após 30 dias de grace period)
-            var toSuspend = await db.PlanSubscriptions
-                .Where(s => s.Status == SubscriptionStatus.PastDue && s.EndDate < now.AddDays(-30))
-                .ToListAsync(cancellationToken);
-            foreach (var sub in toSuspend)
-                sub.Status = SubscriptionStatus.Suspended;
+            for (var attempt = 1; attempt <= maxAttempts; attempt++)
+            {
+                // Active -> PastDue
+                var toExpire = await db.PlanSubscriptions
+                    .Where(s => s.Status == SubscriptionStatus.Active && s.EndDate < now)
+                    .ToListAsync(cancellationToken);
+                foreach (var sub in toExpire)
+                    sub.Status = SubscriptionStatus.PastDue;
 
-            await db.SaveChangesAsync(cancellationToken);
-            _logger.LogInformation(
-                "SubscriptionExpirationService: {Expired} expiradas, {Suspended} suspensas",
-                toExpire.Count, toSuspend.Count);
+                // PastDue -> Suspended (após 30 dias de grace period)
+                var toSuspend = await db.PlanSubscriptions
+                    .Where(s => s.Status == SubscriptionStatus.PastDue && s.EndDate < now.AddDays(-30))
+                    .ToListAsync(cancellationToken);
+                foreach (var sub in toSuspend)
+                    sub.Status = SubscriptionStatus.Suspended;
 
-            return (toExpire.Count, toSuspend.Count);
+                try
+                {
+                    await db.SaveChangesAsync(cancellationToken);
+                    _logger.LogInformation(
+                        "SubscriptionExpirationService: {Expired} expiradas, {Suspended} suspensas",
+                        toExpire.Count, toSuspend.Count);
+
+                    return (toExpire.Count, toSuspend.Count);
+                }
+                catch (DbUpdateConcurrencyException ex)
+                {
+                    db.ChangeTracker.Clear();
+
+                    if (attempt >= maxAttempts)
+                    {
+                        _logger.LogWarning(
+                            ex,
+                            "SubscriptionExpirationService: conflito de concorrência persistente após {Attempts} tentativas; será reprocessado na próxima execução.",
+                            maxAttempts);
+                        return (0, 0);
+                    }
+
+                    _logger.LogInformation(
+                        "SubscriptionExpirationService: conflito de concorrência na tentativa {Attempt}/{MaxAttempts}; recarregando e reavaliando.",
+                        attempt, maxAttempts);
+                }
+            }
+
+            return (0, 0);
         }
     }
 }

@@ -25,14 +25,13 @@ namespace SingularSystem.Services
     /// </summary>
     public sealed class ProvisioningService : IProvisioningService
     {
-        private static readonly string[] CheckoutManagedRoles = { "AutonomousProfessional", "Teacher", "ClinicAdmin", "SchoolAdmin" };
-
         private readonly AppDbContext _db;
         private readonly UserManager<ApplicationUser> _userManager;
         private readonly RoleManager<IdentityRole> _roleManager;
         private readonly ICheckoutProductPlanResolver _planResolver;
         private readonly ICheckoutJobScheduler _jobScheduler;
         private readonly ILogger<ProvisioningService> _logger;
+        private readonly IRoleProvisioningRule _roleProvisioningRule;
 
         public ProvisioningService(
             AppDbContext db,
@@ -40,7 +39,8 @@ namespace SingularSystem.Services
             RoleManager<IdentityRole> roleManager,
             ICheckoutProductPlanResolver planResolver,
             ICheckoutJobScheduler jobScheduler,
-            ILogger<ProvisioningService> logger)
+            ILogger<ProvisioningService> logger,
+            IRoleProvisioningRule? roleProvisioningRule = null)
         {
             _db = db ?? throw new ArgumentNullException(nameof(db));
             _userManager = userManager ?? throw new ArgumentNullException(nameof(userManager));
@@ -48,6 +48,7 @@ namespace SingularSystem.Services
             _planResolver = planResolver ?? throw new ArgumentNullException(nameof(planResolver));
             _jobScheduler = jobScheduler ?? throw new ArgumentNullException(nameof(jobScheduler));
             _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+            _roleProvisioningRule = roleProvisioningRule ?? new RoleProvisioningRule();
         }
 
         public Task<ProvisioningTransactionResult> ProvisionApprovedOrderInTransactionAsync(
@@ -95,13 +96,20 @@ namespace SingularSystem.Services
             }
 
             // Garante que todas as roles destino existam no ASP.NET Identity (sem role com vírgula no nome)
-            var targetRoles = mapping.GetRoles();
-            if (targetRoles.Count == 0)
+            var mappingRoles = mapping.GetRoles();
+            if (mappingRoles.Count == 0)
             {
                 throw new CheckoutNonTransientException(
                     "INVALID_MAPPING_ROLES",
                     $"Mapeamento do produto '{checkoutEvent.ProductId}' não possui nenhuma role configurada.");
             }
+
+            var ruleRoles = mapping.PlanType == PlanType.Publico
+                ? mappingRoles
+                : _roleProvisioningRule.RolesFor(mapping.PlanType);
+            var targetRoles = !mappingRoles.ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(ruleRoles)
+                ? mappingRoles
+                : ruleRoles;
 
             foreach (var role in targetRoles)
             {
@@ -260,7 +268,7 @@ namespace SingularSystem.Services
 
                 // Atualiza as roles quando houver mudança de tipo de plano de forma idempotente
                 var currentRoles = await _userManager.GetRolesAsync(existingUser);
-                foreach (var managedRole in CheckoutManagedRoles)
+                foreach (var managedRole in _roleProvisioningRule.ManagedRoles)
                 {
                     if (!targetRoles.Any(r => string.Equals(r, managedRole, StringComparison.OrdinalIgnoreCase)) &&
                         currentRoles.Any(r => string.Equals(r, managedRole, StringComparison.OrdinalIgnoreCase)))

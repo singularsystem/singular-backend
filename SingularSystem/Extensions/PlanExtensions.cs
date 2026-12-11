@@ -17,6 +17,8 @@ namespace SingularSystem.Extensions
             services.AddScoped<ITenantUserService, TenantUserService>();
             services.AddScoped<ITenantContext, TenantContextService>();
             services.AddScoped<IStudentAccessPolicy, StudentAccessPolicy>();
+            services.AddSingleton<IRoleProvisioningRule, RoleProvisioningRule>();
+            services.AddSingleton<ISubscriptionTransitionCore, SubscriptionTransitionCore>();
             services.AddHostedService<SubscriptionExpirationService>();
             return services;
         }
