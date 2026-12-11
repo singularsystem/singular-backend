@@ -26,16 +26,20 @@ namespace SingularSystem.Services
         private readonly ICheckoutProductPlanResolver _planResolver;
         private readonly ILogger<SubscriptionTransitionService> _logger;
 
+        private readonly ISubscriptionTransitionCore _transitionCore;
+
         public SubscriptionTransitionService(
             AppDbContext db,
             UserManager<ApplicationUser> userManager,
             ICheckoutProductPlanResolver planResolver,
-            ILogger<SubscriptionTransitionService> logger)
+            ILogger<SubscriptionTransitionService> logger,
+            ISubscriptionTransitionCore? transitionCore = null)
         {
             _db = db ?? throw new ArgumentNullException(nameof(db));
             _userManager = userManager ?? throw new ArgumentNullException(nameof(userManager));
             _planResolver = planResolver ?? throw new ArgumentNullException(nameof(planResolver));
             _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+            _transitionCore = transitionCore ?? new SubscriptionTransitionCore();
         }
 
         public async Task<SubscriptionTransitionResult> SuspendSubscriptionInTransactionAsync(
@@ -61,10 +65,11 @@ namespace SingularSystem.Services
                     Reason: null);
             }
 
-            // Req 6.1: Active ou PastDue → Suspended (nunca exclui dados do tenant — Req 6.2).
-            if (subscription.Status == SubscriptionStatus.Active || subscription.Status == SubscriptionStatus.PastDue)
+            // Req 6.1: Active ou PastDue → Suspended via núcleo compartilhado (nunca exclui dados do tenant — Req 6.2).
+            var decision = _transitionCore.Evaluate(subscription.Status, SubscriptionStatus.Suspended, TransitionTrigger.CheckoutWebhook);
+            if (decision.Allowed && decision.NewStatus.HasValue)
             {
-                subscription.Status = SubscriptionStatus.Suspended;
+                subscription.Status = decision.NewStatus.Value;
                 subscription.UpdatedAt = DateTime.UtcNow;
             }
 
@@ -125,12 +130,13 @@ namespace SingularSystem.Services
             }
             var now = DateTime.UtcNow;
 
-            // Req 1.3: recalcular EndDate como StartDate + período do plano e transicionar PastDue → Active
+            // Req 1.3: recalcular EndDate como StartDate + período do plano e transicionar PastDue/Suspended → Active
             subscription.StartDate = now;
             subscription.EndDate = subscription.StartDate.AddMonths(periodMonths);
-            if (subscription.Status == SubscriptionStatus.PastDue || subscription.Status == SubscriptionStatus.Suspended)
+            var renewDecision = _transitionCore.Evaluate(subscription.Status, SubscriptionStatus.Active, TransitionTrigger.CheckoutWebhook);
+            if (renewDecision.Allowed && renewDecision.NewStatus.HasValue)
             {
-                subscription.Status = SubscriptionStatus.Active;
+                subscription.Status = renewDecision.NewStatus.Value;
             }
             subscription.UpdatedAt = now;
 
@@ -155,9 +161,10 @@ namespace SingularSystem.Services
                 return new SubscriptionTransitionResult(false, null, null, null, null, null);
             }
 
-            if (subscription.Status == SubscriptionStatus.Active)
+            var lateDecision = _transitionCore.Evaluate(subscription.Status, SubscriptionStatus.PastDue, TransitionTrigger.CheckoutWebhook);
+            if (lateDecision.Allowed && lateDecision.NewStatus.HasValue)
             {
-                subscription.Status = SubscriptionStatus.PastDue;
+                subscription.Status = lateDecision.NewStatus.Value;
                 subscription.UpdatedAt = DateTime.UtcNow;
             }
 

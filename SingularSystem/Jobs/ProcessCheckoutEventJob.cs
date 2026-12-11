@@ -147,9 +147,7 @@ namespace SingularSystem.Jobs
             }
 
             var supportsTransactions = _db.Database.IsRelational();
-            IDbContextTransaction? transaction = supportsTransactions
-                ? await _db.Database.BeginTransactionAsync(cancellationToken)
-                : null;
+            const int maxConcurrencyAttempts = 3;
 
             ProvisioningTransactionResult? provisioningResult = null;
             SubscriptionTransitionResult? transitionResult = null;
@@ -157,205 +155,229 @@ namespace SingularSystem.Jobs
             RefundRecord? createdRefundRecord = null;
             var handledAsBlockedPurchase = false;
 
-            try
+            for (var concurrencyAttempt = 1; concurrencyAttempt <= maxConcurrencyAttempts; concurrencyAttempt++)
             {
-                var processedRow = new ProcessedCheckoutEvent
+                IDbContextTransaction? transaction = supportsTransactions
+                    ? await _db.Database.BeginTransactionAsync(cancellationToken)
+                    : null;
+
+                provisioningResult = null;
+                transitionResult = null;
+                blockDecision = null;
+                createdRefundRecord = null;
+                handledAsBlockedPurchase = false;
+
+                try
                 {
-                    Id = Guid.NewGuid(),
-                    Gateway = key.Gateway,
-                    ExternalOrderId = key.ExternalOrderId,
-                    EventType = key.EventType,
-                    ProcessedAtUtc = DateTime.UtcNow,
-                    HangfireJobId = deterministicJobId
-                };
-
-                _db.ProcessedCheckoutEvents.Add(processedRow);
-
-                switch (checkoutEvent.EventType)
-                {
-                    case CheckoutEventType.OrderApproved:
-                    case CheckoutEventType.SubscriptionTrialStarted:
+                    var processedRow = new ProcessedCheckoutEvent
                     {
-                        var trimmedEmail = checkoutEvent.BuyerEmail?.Trim() ?? string.Empty;
-                        var emailValid = ProvisioningService.IsValidEmailFormat(trimmedEmail);
-                        ApplicationUser? existingUser = null;
-                        if (emailValid)
-                        {
-                            var normalizedEmail = trimmedEmail.ToUpperInvariant();
-                            existingUser = await _db.Users
-                                .FirstOrDefaultAsync(u => u.NormalizedEmail == normalizedEmail, cancellationToken);
-                        }
+                        Id = Guid.NewGuid(),
+                        Gateway = key.Gateway,
+                        ExternalOrderId = key.ExternalOrderId,
+                        EventType = key.EventType,
+                        ProcessedAtUtc = DateTime.UtcNow,
+                        HangfireJobId = deterministicJobId
+                    };
 
-                        // Req 8.1, 8.8: somente Fluxo 1 (usuário inexistente) passa pelo Bloqueio_Recompra;
-                        // upgrade e reativação (existingUser != null) nunca são avaliados.
-                        if (emailValid && existingUser is null && _purchaseBlockService is not null)
-                        {
-                            var hashCpf = _hashCpfService?.Compute(checkoutEvent.BuyerCpfRaw, checkoutEvent.ExternalOrderId).HashCpf;
-                            blockDecision = await _purchaseBlockService.EvaluateAsync(
-                                checkoutEvent,
-                                hashCpf,
-                                auditEvent.Id,
-                                cancellationToken);
+                    _db.ProcessedCheckoutEvents.Add(processedRow);
 
-                            if (blockDecision.IsBlocked)
-                            {
-                                processedRow.TenantId = null;
-                                processedRow.ProvisionedUserId = BlockedNoProvisioningMarker;
-                                break;
-                            }
-                        }
-
-                        provisioningResult = await _provisioningService.ProvisionApprovedOrderInTransactionAsync(
-                            checkoutEvent,
-                            preResolvedExistingUser: existingUser,
-                            userAlreadyResolved: emailValid,
-                            cancellationToken: cancellationToken);
-                        processedRow.TenantId = provisioningResult.TenantId;
-                        processedRow.ProvisionedUserId = provisioningResult.UserId;
-                        break;
-                    }
-
-                    case CheckoutEventType.OrderRefunded:
-                    case CheckoutEventType.Chargeback:
+                    switch (checkoutEvent.EventType)
                     {
-                        // Desfecho 1 (Req 11.1–11.8): compra bloqueada pendente -> marcar devolvida, sem RefundRecord/alerta/suspensão/e-mail
-                        if (_blockedReleaseHandler is not null)
+                        case CheckoutEventType.OrderApproved:
+                        case CheckoutEventType.SubscriptionTrialStarted:
                         {
-                            var blockedRefund = await _blockedReleaseHandler.TryHandleBlockedPurchaseRefundAsync(
-                                checkoutEvent,
-                                auditEvent.Id,
-                                cancellationToken);
-                            if (blockedRefund.HandledAsBlockedPurchase)
+                            var trimmedEmail = checkoutEvent.BuyerEmail?.Trim() ?? string.Empty;
+                            var emailValid = ProvisioningService.IsValidEmailFormat(trimmedEmail);
+                            ApplicationUser? existingUser = null;
+                            if (emailValid)
                             {
-                                handledAsBlockedPurchase = true;
-                                processedRow.TenantId = null;
-                                break;
+                                var normalizedEmail = trimmedEmail.ToUpperInvariant();
+                                existingUser = await _db.Users
+                                    .FirstOrDefaultAsync(u => u.NormalizedEmail == normalizedEmail, cancellationToken);
                             }
-                        }
 
-                        transitionResult = await _transitionService.SuspendSubscriptionInTransactionAsync(
-                            checkoutEvent,
-                            cancellationToken);
-                        processedRow.TenantId = transitionResult.TenantId;
-
-                        if (transitionResult.SubscriptionMatched && !string.IsNullOrWhiteSpace(transitionResult.TenantId))
-                        {
-                            // Desfecho 2 (Req 4.1, 4.3, 4.5): pedido com Tenant -> RefundRecord na MESMA transação que a suspensão
-                            if (_refundRecordService is not null)
+                            // Req 8.1, 8.8: somente Fluxo 1 (usuário inexistente) passa pelo Bloqueio_Recompra;
+                            // upgrade e reativação (existingUser != null) nunca são avaliados.
+                            if (emailValid && existingUser is null && _purchaseBlockService is not null)
                             {
-                                var origin = checkoutEvent.EventType == CheckoutEventType.Chargeback
-                                    ? RefundOrigin.Chargeback
-                                    : RefundOrigin.Reembolso;
                                 var hashCpf = _hashCpfService?.Compute(checkoutEvent.BuyerCpfRaw, checkoutEvent.ExternalOrderId).HashCpf;
-                                var emailDomain = BuyerIdentityNormalizer.ExtractEmailDomain(checkoutEvent.BuyerEmail);
-
-                                createdRefundRecord = await _refundRecordService.RecordAsync(
+                                blockDecision = await _purchaseBlockService.EvaluateAsync(
                                     checkoutEvent,
-                                    transitionResult.TenantId,
                                     hashCpf,
-                                    emailDomain,
-                                    origin,
+                                    auditEvent.Id,
+                                    cancellationToken);
+
+                                if (blockDecision.IsBlocked)
+                                {
+                                    processedRow.TenantId = null;
+                                    processedRow.ProvisionedUserId = BlockedNoProvisioningMarker;
+                                    break;
+                                }
+                            }
+
+                            provisioningResult = await _provisioningService.ProvisionApprovedOrderInTransactionAsync(
+                                checkoutEvent,
+                                preResolvedExistingUser: existingUser,
+                                userAlreadyResolved: emailValid,
+                                cancellationToken: cancellationToken);
+                            processedRow.TenantId = provisioningResult.TenantId;
+                            processedRow.ProvisionedUserId = provisioningResult.UserId;
+                            break;
+                        }
+
+                        case CheckoutEventType.OrderRefunded:
+                        case CheckoutEventType.Chargeback:
+                        {
+                            // Desfecho 1 (Req 11.1–11.8): compra bloqueada pendente -> marcar devolvida, sem RefundRecord/alerta/suspensão/e-mail
+                            if (_blockedReleaseHandler is not null)
+                            {
+                                var blockedRefund = await _blockedReleaseHandler.TryHandleBlockedPurchaseRefundAsync(
+                                    checkoutEvent,
+                                    auditEvent.Id,
+                                    cancellationToken);
+                                if (blockedRefund.HandledAsBlockedPurchase)
+                                {
+                                    handledAsBlockedPurchase = true;
+                                    processedRow.TenantId = null;
+                                    break;
+                                }
+                            }
+
+                            transitionResult = await _transitionService.SuspendSubscriptionInTransactionAsync(
+                                checkoutEvent,
+                                cancellationToken);
+                            processedRow.TenantId = transitionResult.TenantId;
+
+                            if (transitionResult.SubscriptionMatched && !string.IsNullOrWhiteSpace(transitionResult.TenantId))
+                            {
+                                // Desfecho 2 (Req 4.1, 4.3, 4.5): pedido com Tenant -> RefundRecord na MESMA transação que a suspensão
+                                if (_refundRecordService is not null)
+                                {
+                                    var origin = checkoutEvent.EventType == CheckoutEventType.Chargeback
+                                        ? RefundOrigin.Chargeback
+                                        : RefundOrigin.Reembolso;
+                                    var hashCpf = _hashCpfService?.Compute(checkoutEvent.BuyerCpfRaw, checkoutEvent.ExternalOrderId).HashCpf;
+                                    var emailDomain = BuyerIdentityNormalizer.ExtractEmailDomain(checkoutEvent.BuyerEmail);
+
+                                    createdRefundRecord = await _refundRecordService.RecordAsync(
+                                        checkoutEvent,
+                                        transitionResult.TenantId,
+                                        hashCpf,
+                                        emailDomain,
+                                        origin,
+                                        cancellationToken);
+                                }
+                            }
+                            else if (_blockedReleaseHandler is not null)
+                            {
+                                // Desfecho 3 (Req 11.9): sem BlockedPurchase e sem Tenant -> diagnóstico "pedido sem Tenant associado", sem erro e sem RefundRecord
+                                await _blockedReleaseHandler.RecordOrphanRefundDiagnosticAsync(
+                                    checkoutEvent,
+                                    auditEvent.Id,
                                     cancellationToken);
                             }
-                        }
-                        else if (_blockedReleaseHandler is not null)
-                        {
-                            // Desfecho 3 (Req 11.9): sem BlockedPurchase e sem Tenant -> diagnóstico "pedido sem Tenant associado", sem erro e sem RefundRecord
-                            await _blockedReleaseHandler.RecordOrphanRefundDiagnosticAsync(
-                                checkoutEvent,
-                                auditEvent.Id,
-                                cancellationToken);
+
+                            break;
                         }
 
-                        break;
+                        case CheckoutEventType.SubscriptionCanceled:
+                        case CheckoutEventType.SubscriptionTrialCanceled:
+                            transitionResult = await _transitionService.SuspendSubscriptionInTransactionAsync(
+                                checkoutEvent,
+                                cancellationToken);
+                            processedRow.TenantId = transitionResult.TenantId;
+                            break;
+
+                        case CheckoutEventType.SubscriptionRenewed:
+                            transitionResult = await _transitionService.RenewSubscriptionInTransactionAsync(
+                                checkoutEvent,
+                                cancellationToken);
+                            processedRow.TenantId = transitionResult.TenantId;
+                            break;
+
+                        case CheckoutEventType.SubscriptionLate:
+                            transitionResult = await _transitionService.MarkPastDueInTransactionAsync(
+                                checkoutEvent,
+                                cancellationToken);
+                            processedRow.TenantId = transitionResult.TenantId;
+                            break;
                     }
 
-                    case CheckoutEventType.SubscriptionCanceled:
-                    case CheckoutEventType.SubscriptionTrialCanceled:
-                        transitionResult = await _transitionService.SuspendSubscriptionInTransactionAsync(
-                            checkoutEvent,
-                            cancellationToken);
-                        processedRow.TenantId = transitionResult.TenantId;
-                        break;
+                    if (BeforeCommitTestHook is not null)
+                    {
+                        await BeforeCommitTestHook(checkoutEvent);
+                    }
 
-                    case CheckoutEventType.SubscriptionRenewed:
-                        transitionResult = await _transitionService.RenewSubscriptionInTransactionAsync(
-                            checkoutEvent,
-                            cancellationToken);
-                        processedRow.TenantId = transitionResult.TenantId;
-                        break;
+                    await _db.SaveChangesAsync(cancellationToken);
 
-                    case CheckoutEventType.SubscriptionLate:
-                        transitionResult = await _transitionService.MarkPastDueInTransactionAsync(
-                            checkoutEvent,
-                            cancellationToken);
-                        processedRow.TenantId = transitionResult.TenantId;
-                        break;
+                    if (transaction is not null)
+                    {
+                        await transaction.CommitAsync(cancellationToken);
+                    }
+
+                    break;
                 }
-
-                if (BeforeCommitTestHook is not null)
+                catch (DbUpdateConcurrencyException concEx) when (concurrencyAttempt < maxConcurrencyAttempts)
                 {
-                    await BeforeCommitTestHook(checkoutEvent);
+                    await RollbackAndClearTrackerAsync(transaction, cancellationToken);
+                    _logger.LogWarning(
+                        concEx,
+                        "ProcessCheckoutEventJob: conflito de concorrência na tentativa {Attempt}/{MaxAttempts} para ExternalOrderId={OrderId}. Recarregando e reavaliando.",
+                        concurrencyAttempt, maxConcurrencyAttempts, key.ExternalOrderId);
+                    continue;
                 }
-
-                await _db.SaveChangesAsync(cancellationToken);
-
-                if (transaction is not null)
+                catch (DbUpdateException dbEx) when (IsUniqueConstraintViolation(dbEx))
                 {
-                    await transaction.CommitAsync(cancellationToken);
+                    // Req 3.3, 3.7, 4.8: colisão de UNIQUE → evento já processado por corrida concorrente → rollback + saída limpa.
+                    await RollbackAndClearTrackerAsync(transaction, cancellationToken);
+                    _logger.LogInformation(
+                        "ProcessCheckoutEventJob: colisão de UNIQUE para ({Gateway}/{OrderId}/{EventType}). Evento já processado.",
+                        key.Gateway, key.ExternalOrderId, key.EventType);
+                    return;
                 }
-            }
-            catch (DbUpdateException dbEx) when (IsUniqueConstraintViolation(dbEx))
-            {
-                // Req 3.3, 3.7, 4.8: colisão de UNIQUE → evento já processado por corrida concorrente → rollback + saída limpa.
-                await RollbackAndClearTrackerAsync(transaction, cancellationToken);
-                _logger.LogInformation(
-                    "ProcessCheckoutEventJob: colisão de UNIQUE para ({Gateway}/{OrderId}/{EventType}). Evento já processado.",
-                    key.Gateway, key.ExternalOrderId, key.EventType);
-                return;
-            }
-            catch (CheckoutNonTransientException ntEx)
-            {
-                // Req 9.3, 9.5, Property 23: falha não-transitória → rollback integral, ZERO retry, falha terminante + alerta interno ≤ 60s.
-                await RollbackAndClearTrackerAsync(transaction, cancellationToken);
-                var sanitized = CheckoutPiiMasker.SanitizeForLog($"{ntEx.FailureCode}: {ntEx.Message}");
-                await RecordTerminalFailureAndAlertAsync(key.ExternalOrderId, auditEvent.Id, deterministicJobId, sanitized, currentAttempt, cancellationToken);
-                return;
-            }
-            catch (Exception ex)
-            {
-                // Req 1.9, 4.4, 9.2, 9.5: falha transitória → rollback integral + log + relança para retry Hangfire.
-                await RollbackAndClearTrackerAsync(transaction, cancellationToken);
-                var sanitized = CheckoutPiiMasker.SanitizeForLog(LogSanitizer.SanitizeException(ex));
-
-                _logger.LogError(
-                    ex,
-                    "ProcessCheckoutEventJob: falha transitória na tentativa {Attempt}/{MaxAttempts} para ExternalOrderId={OrderId}. Transação revertida.",
-                    currentAttempt, maxAttempts, key.ExternalOrderId);
-
-                await _auditTrail.RecordDiagnosticAsync(
-                    category: CheckoutAuditTrailService.CategoryJobExecution,
-                    externalOrderId: key.ExternalOrderId,
-                    auditEventId: auditEvent.Id,
-                    action: deterministicJobId,
-                    status: "retry_scheduled",
-                    message: $"Tentativa {currentAttempt}/{maxAttempts} falhou e foi revertida ({ex.GetType().Name}).",
-                    logLevel: "Warning",
-                    detailsJson: sanitized,
-                    cancellationToken: cancellationToken);
-
-                if (currentAttempt >= maxAttempts)
+                catch (CheckoutNonTransientException ntEx)
                 {
+                    // Req 9.3, 9.5, Property 23: falha não-transitória → rollback integral, ZERO retry, falha terminante + alerta interno ≤ 60s.
+                    await RollbackAndClearTrackerAsync(transaction, cancellationToken);
+                    var sanitized = CheckoutPiiMasker.SanitizeForLog($"{ntEx.FailureCode}: {ntEx.Message}");
                     await RecordTerminalFailureAndAlertAsync(key.ExternalOrderId, auditEvent.Id, deterministicJobId, sanitized, currentAttempt, cancellationToken);
+                    return;
                 }
-
-                throw;
-            }
-            finally
-            {
-                if (transaction is not null)
+                catch (Exception ex)
                 {
-                    await transaction.DisposeAsync();
+                    // Req 1.9, 4.4, 9.2, 9.5: falha transitória → rollback integral + log + relança para retry Hangfire.
+                    await RollbackAndClearTrackerAsync(transaction, cancellationToken);
+                    var sanitized = CheckoutPiiMasker.SanitizeForLog(LogSanitizer.SanitizeException(ex));
+
+                    _logger.LogError(
+                        ex,
+                        "ProcessCheckoutEventJob: falha transitória na tentativa {Attempt}/{MaxAttempts} para ExternalOrderId={OrderId}. Transação revertida.",
+                        currentAttempt, maxAttempts, key.ExternalOrderId);
+
+                    await _auditTrail.RecordDiagnosticAsync(
+                        category: CheckoutAuditTrailService.CategoryJobExecution,
+                        externalOrderId: key.ExternalOrderId,
+                        auditEventId: auditEvent.Id,
+                        action: deterministicJobId,
+                        status: "retry_scheduled",
+                        message: $"Tentativa {currentAttempt}/{maxAttempts} falhou e foi revertida ({ex.GetType().Name}).",
+                        logLevel: "Warning",
+                        detailsJson: sanitized,
+                        cancellationToken: cancellationToken);
+
+                    if (currentAttempt >= maxAttempts)
+                    {
+                        await RecordTerminalFailureAndAlertAsync(key.ExternalOrderId, auditEvent.Id, deterministicJobId, sanitized, currentAttempt, cancellationToken);
+                    }
+
+                    throw;
+                }
+                finally
+                {
+                    if (transaction is not null)
+                    {
+                        await transaction.DisposeAsync();
+                    }
                 }
             }
 

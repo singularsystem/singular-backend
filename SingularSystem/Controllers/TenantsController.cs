@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using SingularSystem.Domain.Plans;
 using SingularSystem.Domain.Tenancy;
+using SingularSystem.Filters;
 using SingularSystem.Models;
 
 namespace SingularSystem.Controllers
@@ -83,6 +84,19 @@ namespace SingularSystem.Controllers
         }
 
         [Authorize(Policy = "AdminOnly")]
+        [HttpGet("api/v1/admin/tenants/{tenantId}/professional-config")]
+        public async Task<IActionResult> GetTenantProfessionalConfigByAdmin(string tenantId)
+        {
+            var config = await _configService.GetEffectiveAsync(tenantId);
+            return Ok(new ApiResponse<ProfessionalConfigDto>
+            {
+                Success = true,
+                Data = config
+            });
+        }
+
+        [Authorize(Policy = "AdminOnly")]
+        [AdminAudited("UpdateProfessionalConfig")]
         [HttpPut("api/v1/admin/tenants/{tenantId}/professional-config")]
         public async Task<IActionResult> UpdateTenantProfessionalConfigByAdmin(string tenantId, [FromBody] ProfessionalConfigDto request)
         {
