@@ -35,7 +35,8 @@ public class S3IssuerLogoStore : IIssuerLogoStore
             BucketName = _bucketName,
             Key = objectKey,
             InputStream = stream,
-            ContentType = logo.ContentType
+            ContentType = logo.ContentType,
+            DisablePayloadSigning = S3ClientFactory.IsCustomServiceUrl(_configuration)
         };
 
         await client.PutObjectAsync(putRequest, ct);

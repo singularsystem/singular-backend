@@ -72,7 +72,7 @@ namespace SingularSystem.Controllers
                 }
 
                 using var s3Client = S3ClientFactory.CreateClient(_configuration);
-                var fileTransferUtility = new TransferUtility(s3Client);
+                var disablePayloadSigning = S3ClientFactory.IsCustomServiceUrl(_configuration);
 
                 var attachments = new List<Models.Entities.Attachment>();
 
@@ -83,7 +83,14 @@ namespace SingularSystem.Controllers
                     var fileKey = $"{Guid.NewGuid()}_{file.FileName}";
 
                     using var stream = file.OpenReadStream();
-                    await fileTransferUtility.UploadAsync(stream, _bucketName, fileKey);
+                    await s3Client.PutObjectAsync(new PutObjectRequest
+                    {
+                        BucketName = _bucketName,
+                        Key = fileKey,
+                        InputStream = stream,
+                        ContentType = string.IsNullOrWhiteSpace(file.ContentType) ? "application/octet-stream" : file.ContentType,
+                        DisablePayloadSigning = disablePayloadSigning
+                    });
 
                     var fileUrl = $"https://{_bucketName}.s3.amazonaws.com/{fileKey}";
 
@@ -139,7 +146,7 @@ namespace SingularSystem.Controllers
                 }
 
                 using var s3Client = S3ClientFactory.CreateClient(_configuration);
-                var fileTransferUtility = new TransferUtility(s3Client);
+                var disablePayloadSigning = S3ClientFactory.IsCustomServiceUrl(_configuration);
 
                 var attachments = new List<Models.Entities.Attachment>();
 
@@ -150,7 +157,14 @@ namespace SingularSystem.Controllers
                     var fileKey = $"{model.StudentID}/{Guid.NewGuid()}_{file.FileName}";
 
                     using var stream = file.OpenReadStream();
-                    await fileTransferUtility.UploadAsync(stream, _bucketName, fileKey);
+                    await s3Client.PutObjectAsync(new PutObjectRequest
+                    {
+                        BucketName = _bucketName,
+                        Key = fileKey,
+                        InputStream = stream,
+                        ContentType = string.IsNullOrWhiteSpace(file.ContentType) ? "application/octet-stream" : file.ContentType,
+                        DisablePayloadSigning = disablePayloadSigning
+                    });
 
                     var fileUrl = $"https://{_bucketName}.s3.amazonaws.com/{fileKey}";
 

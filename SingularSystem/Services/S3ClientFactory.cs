@@ -1,4 +1,5 @@
 using Amazon;
+using Amazon.Runtime;
 using Amazon.S3;
 using Microsoft.Extensions.Configuration;
 
@@ -10,6 +11,9 @@ namespace SingularSystem.Services
     /// </summary>
     public static class S3ClientFactory
     {
+        public static bool IsCustomServiceUrl(IConfiguration configuration) =>
+            !string.IsNullOrWhiteSpace(configuration["S3ServiceUrl"]);
+
         public static AmazonS3Client CreateClient(IConfiguration configuration)
         {
             var accessKey = configuration["S3BucketAccessKey"]?.Trim().Trim('"', '\'', '\r', '\n', ' ');
@@ -23,6 +27,13 @@ namespace SingularSystem.Services
             {
                 clientConfig.ServiceURL = serviceUrl;
                 clientConfig.ForcePathStyle = true;
+                // Compatibilidade com Cloudflare R2 / MinIO no AWSSDK.S3 v4:
+                // evita cabeçalhos de checksum flexível (CRC32/trailer) não suportados pelo R2.
+                clientConfig.RequestChecksumCalculation = RequestChecksumCalculation.WHEN_REQUIRED;
+                clientConfig.ResponseChecksumValidation = ResponseChecksumValidation.WHEN_REQUIRED;
+                clientConfig.AuthenticationRegion = !string.IsNullOrWhiteSpace(regionName)
+                    ? regionName
+                    : "auto";
             }
             else
             {
