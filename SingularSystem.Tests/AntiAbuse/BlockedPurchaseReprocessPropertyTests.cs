@@ -110,7 +110,7 @@ namespace SingularSystem.Tests.AntiAbuse
             var futureBlocked = SeedBlocked("ord-p33-future", "future@escola.edu.br", now.AddHours(1), refunded: false);
 
             var reprocessor = new BlockedPurchaseReprocessor(
-                harness.Db, harness.AuditTrail, harness.Adapter, harness.ProvisioningService, timeProvider: clock);
+                harness.Db, harness.AuditTrail, harness.AdapterSelector, harness.ProvisioningService, timeProvider: clock);
             var releaseService = new BlockReleaseService(
                 harness.Db, reprocessor, monitor, harness.Scheduler, harness.AuditTrail, timeProvider: clock);
 

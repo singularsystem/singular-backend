@@ -111,7 +111,8 @@ namespace SingularSystem.Tests.Checkout
                 ["PublicValidation:BaseUrl"] = "https://app.singularsystem.com.br",
                 ["Checkout:Kiwify:WebhookToken"] = webhookToken,
                 ["Checkout:Kiwify:SignatureParam"] = "signature",
-                ["Checkout:Kiwify:HmacAlgorithm"] = "SHA1"
+                ["Checkout:Kiwify:HmacAlgorithm"] = "SHA1",
+                ["Checkout:Greenn:WebhookToken"] = "greenn-token-de-teste"
             };
 
             var cfg = new ConfigurationBuilder().AddInMemoryCollection(configDict).Build();
@@ -127,6 +128,8 @@ namespace SingularSystem.Tests.Checkout
             builder.Services.Configure<CheckoutOptions>(builder.Configuration.GetSection(CheckoutOptions.SectionName));
             builder.Services.AddSingleton(harness.Db);
             builder.Services.AddSingleton<ICheckoutGatewayAdapter>(harness.Adapter);
+            builder.Services.AddSingleton<ICheckoutGatewayAdapter>(harness.GreennAdapter);
+            builder.Services.AddSingleton<ICheckoutGatewayAdapterSelector>(harness.AdapterSelector);
             builder.Services.AddSingleton<ICheckoutAuditTrailService>(harness.AuditTrail);
             builder.Services.AddSingleton<ICheckoutJobScheduler>(harness.Scheduler);
             builder.Services.AddControllers()

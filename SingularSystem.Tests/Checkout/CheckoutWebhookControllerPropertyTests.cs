@@ -119,7 +119,8 @@ namespace SingularSystem.Tests.Checkout
             var scheduler = new RecordingCheckoutJobScheduler();
             var ctrlLogger = new CapturingLogger<CheckoutWebhookController>();
 
-            var controller = new CheckoutWebhookController(adapter, db, auditTrail, scheduler, ctrlLogger);
+            var selector = new CheckoutGatewayAdapterSelector(new ICheckoutGatewayAdapter[] { adapter });
+            var controller = new CheckoutWebhookController(selector, db, auditTrail, scheduler, ctrlLogger);
             return (controller, db, scheduler, ctrlLogger, auditTrail);
         }
 

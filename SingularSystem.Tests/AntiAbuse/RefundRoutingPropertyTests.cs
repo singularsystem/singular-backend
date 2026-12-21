@@ -41,7 +41,7 @@ namespace SingularSystem.Tests.AntiAbuse
 
             var job = new ProcessCheckoutEventJob(
                 harness.Db,
-                harness.Adapter,
+                harness.AdapterSelector,
                 harness.AuditTrail,
                 harness.ProvisioningService,
                 harness.TransitionService,
