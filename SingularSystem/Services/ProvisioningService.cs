@@ -146,7 +146,9 @@ namespace SingularSystem.Services
             // 3. Decisão de fluxo dentro da MESMA transação por e-mail normalizado (Req 4.6)
             var existingUser = userAlreadyResolved
                 ? preResolvedExistingUser
-                : await _db.Users.FirstOrDefaultAsync(u => u.NormalizedEmail == normalizedEmail, cancellationToken);
+                : await _db.Users
+                    .IgnoreQueryFilters()
+                    .FirstOrDefaultAsync(u => u.NormalizedEmail == normalizedEmail, cancellationToken);
 
             if (existingUser is null)
             {
@@ -234,6 +236,19 @@ namespace SingularSystem.Services
                     existingUser.UpdatedAt = now;
                 }
 
+                // Conta desativada (ex.: cliente "apagou" a conta e comprou de novo): a compra reativa
+                // o usuário e o trata como primeiro acesso, para que receba o token e o e-mail de boas-vindas.
+                var reactivatedInactiveUser = !existingUser.IsActive;
+                if (reactivatedInactiveUser)
+                {
+                    existingUser.IsActive = true;
+                    existingUser.MustChangePassword = true;
+                    existingUser.UpdatedAt = now;
+                    _logger.LogInformation(
+                        "ProvisioningService: usuário inativo {UserId} reativado por nova compra.",
+                        existingUser.Id);
+                }
+
                 var existingSubscription = await _db.PlanSubscriptions
                     .Where(s => s.TenantId == tenantId)
                     .OrderByDescending(s => s.CreatedAt)
@@ -311,7 +326,8 @@ namespace SingularSystem.Services
                 return new ProvisioningTransactionResult(
                     UserId: existingUser.Id,
                     TenantId: tenantId,
-                    IsNewUser: false,
+                    // Usuário reativado após desativação segue o caminho de primeiro acesso (token + boas-vindas).
+                    IsNewUser: reactivatedInactiveUser,
                     WasReactivated: wasReactivated,
                     PlanName: mapping.PlanType.ToString(),
                     ActivatedAtUtc: now,
