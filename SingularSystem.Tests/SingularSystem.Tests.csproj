@@ -31,6 +31,9 @@
     <Content Include="..\SingularSystem\Fonts\**\*.ttf" Link="Fonts\%(RecursiveDir)%(Filename)%(Extension)">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
+    <Content Include="Checkout\Fixtures\Greenn\*.json">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
   </ItemGroup>
 
 </Project>
