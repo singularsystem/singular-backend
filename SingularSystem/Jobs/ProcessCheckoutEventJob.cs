@@ -31,7 +31,7 @@ namespace SingularSystem.Jobs
         public const string BlockedNoProvisioningMarker = "BlockedNoProvisioning";
 
         private readonly AppDbContext _db;
-        private readonly ICheckoutGatewayAdapter _adapter;
+        private readonly ICheckoutGatewayAdapterSelector _adapterSelector;
         private readonly ICheckoutAuditTrailService _auditTrail;
         private readonly IProvisioningService _provisioningService;
         private readonly ISubscriptionTransitionService _transitionService;
@@ -51,7 +51,7 @@ namespace SingularSystem.Jobs
 
         public ProcessCheckoutEventJob(
             AppDbContext db,
-            ICheckoutGatewayAdapter adapter,
+            ICheckoutGatewayAdapterSelector adapterSelector,
             ICheckoutAuditTrailService auditTrail,
             IProvisioningService provisioningService,
             ISubscriptionTransitionService transitionService,
@@ -65,7 +65,7 @@ namespace SingularSystem.Jobs
             IRefundSeriesAlertService? refundAlertService = null)
         {
             _db = db ?? throw new ArgumentNullException(nameof(db));
-            _adapter = adapter ?? throw new ArgumentNullException(nameof(adapter));
+            _adapterSelector = adapterSelector ?? throw new ArgumentNullException(nameof(adapterSelector));
             _auditTrail = auditTrail ?? throw new ArgumentNullException(nameof(auditTrail));
             _provisioningService = provisioningService ?? throw new ArgumentNullException(nameof(provisioningService));
             _transitionService = transitionService ?? throw new ArgumentNullException(nameof(transitionService));
@@ -99,12 +99,31 @@ namespace SingularSystem.Jobs
                 return;
             }
 
+            var adapter = _adapterSelector.TryResolve(auditEvent.Gateway);
+            if (adapter is null)
+            {
+                _logger.LogWarning(
+                    "ProcessCheckoutEventJob: gateway desconhecido '{Gateway}' para AuditEventId={AuditEventId}. Nenhum efeito aplicado.",
+                    auditEvent.Gateway, auditEvent.Id);
+
+                await _auditTrail.RecordDiagnosticAsync(
+                    category: CheckoutAuditTrailService.CategoryJobExecution,
+                    externalOrderId: auditEvent.ExternalOrderId,
+                    auditEventId: auditEvent.Id,
+                    action: deterministicJobId,
+                    status: "unknown_gateway",
+                    message: $"Gateway desconhecido '{auditEvent.Gateway}' sem adapter registrado; nenhum efeito aplicado.",
+                    logLevel: "Warning",
+                    cancellationToken: cancellationToken);
+                return;
+            }
+
             byte[] rawBody;
             CheckoutEvent checkoutEvent;
             try
             {
                 rawBody = _auditTrail.DecryptPayloadForInternalProcessing(auditEvent);
-                checkoutEvent = _adapter.Parse(rawBody);
+                checkoutEvent = adapter.Parse(rawBody);
             }
             catch (Exception ex)
             {
@@ -126,7 +145,7 @@ namespace SingularSystem.Jobs
                 return;
             }
 
-            var key = _adapter.ExtractIdempotencyKey(checkoutEvent);
+            var key = adapter.ExtractIdempotencyKey(checkoutEvent);
 
             // Pré-checagem de idempotência para providers sem enforcement de UNIQUE (ex.: EF InMemory em testes),
             // mantendo o banco relacional (SQL Server / SQLite) como juiz definitivo de concorrência via UNIQUE.
@@ -154,6 +173,7 @@ namespace SingularSystem.Jobs
             PurchaseBlockDecision? blockDecision = null;
             RefundRecord? createdRefundRecord = null;
             var handledAsBlockedPurchase = false;
+            var canceledWithoutImmediateSuspension = false;
 
             for (var concurrencyAttempt = 1; concurrencyAttempt <= maxConcurrencyAttempts; concurrencyAttempt++)
             {
@@ -166,6 +186,7 @@ namespace SingularSystem.Jobs
                 blockDecision = null;
                 createdRefundRecord = null;
                 handledAsBlockedPurchase = false;
+                canceledWithoutImmediateSuspension = false;
 
                 try
                 {
@@ -282,11 +303,28 @@ namespace SingularSystem.Jobs
 
                         case CheckoutEventType.SubscriptionCanceled:
                         case CheckoutEventType.SubscriptionTrialCanceled:
+                        {
+                            // Req 4.6, 6.21, Property 20: na Greenn, SubscriptionCanceled/SubscriptionTrialCanceled só suspende
+                            // imediatamente quando CurrentSaleStatus = refunded (sem usar oldStatus). Qualquer outro valor
+                            // (inclusive nulo ou desconhecido) não altera a assinatura e apenas registra auditoria.
+                            var isGreennCancel = string.Equals(
+                                checkoutEvent.Gateway,
+                                GreennGatewayAdapter.CanonicalGatewayName,
+                                StringComparison.OrdinalIgnoreCase);
+
+                            if (isGreennCancel &&
+                                !string.Equals(checkoutEvent.CurrentSaleStatus?.Trim(), "refunded", StringComparison.OrdinalIgnoreCase))
+                            {
+                                canceledWithoutImmediateSuspension = true;
+                                break;
+                            }
+
                             transitionResult = await _transitionService.SuspendSubscriptionInTransactionAsync(
                                 checkoutEvent,
                                 cancellationToken);
                             processedRow.TenantId = transitionResult.TenantId;
                             break;
+                        }
 
                         case CheckoutEventType.SubscriptionRenewed:
                             transitionResult = await _transitionService.RenewSubscriptionInTransactionAsync(
@@ -386,7 +424,15 @@ namespace SingularSystem.Jobs
                 ? BlockedNoProvisioningMarker
                 : handledAsBlockedPurchase
                     ? "blocked_purchase_refunded"
-                    : "completed";
+                    : canceledWithoutImmediateSuspension
+                        ? "canceled_no_immediate_suspension"
+                        : "completed";
+
+            var postCommitMessage = blockDecision is { IsBlocked: true }
+                ? $"Evento {key.EventType} concluído com {BlockedNoProvisioningMarker}."
+                : canceledWithoutImmediateSuspension
+                    ? $"Evento {key.EventType} da Greenn registrado em auditoria sem suspensão imediata (CurrentSaleStatus={checkoutEvent.CurrentSaleStatus ?? "ausente"})."
+                    : $"Evento {key.EventType} processado com sucesso.";
 
             await _auditTrail.RecordDiagnosticAsync(
                 category: CheckoutAuditTrailService.CategoryJobExecution,
@@ -394,9 +440,7 @@ namespace SingularSystem.Jobs
                 auditEventId: auditEvent.Id,
                 action: deterministicJobId,
                 status: postCommitStatus,
-                message: blockDecision is { IsBlocked: true }
-                    ? $"Evento {key.EventType} concluído com {BlockedNoProvisioningMarker}."
-                    : $"Evento {key.EventType} processado com sucesso.",
+                message: postCommitMessage,
                 cancellationToken: cancellationToken);
 
             if (blockDecision is { IsBlocked: true } && _purchaseBlockService is not null)
@@ -425,11 +469,12 @@ namespace SingularSystem.Jobs
                     cancellationToken);
             }
             else if (!handledAsBlockedPurchase &&
+                     !canceledWithoutImmediateSuspension &&
                      (checkoutEvent.EventType == CheckoutEventType.OrderRefunded ||
                       checkoutEvent.EventType == CheckoutEventType.Chargeback ||
                       checkoutEvent.EventType == CheckoutEventType.SubscriptionCanceled ||
                       checkoutEvent.EventType == CheckoutEventType.SubscriptionTrialCanceled) &&
-                     transitionResult is { SubscriptionMatched: true } &&
+                     transitionResult is { SubscriptionMatched: true, StateChanged: true } &&
                      !string.IsNullOrWhiteSpace(transitionResult.RecipientEmail))
             {
                 _jobScheduler.EnqueueEmail(new CheckoutEmailDispatchRequest(

@@ -110,7 +110,7 @@ namespace SingularSystem.Services
 
                         var itemGateway = item.TryGetProperty("gateway", out var g) && g.ValueKind == JsonValueKind.String
                             ? g.GetString()?.Trim()
-                            : "Kiwify";
+                            : _options.GetEffectiveDefaultGateway();
 
                         var itemProductId = item.TryGetProperty("productId", out var p) && p.ValueKind == JsonValueKind.String
                             ? p.GetString()?.Trim()

@@ -29,6 +29,13 @@ namespace SingularSystem.Integrations.Checkout
         public string RawEventType { get; init; } = string.Empty;
 
         public string? OrderStatus { get; init; }
+
+        /// <summary>
+        /// Status da venda associada ao evento (ex.: <c>currentSale.status</c> no Webhook_Contract
+        /// ou <c>sale.status</c> no Webhook_Sale da Greenn). Nulo quando ausente ou na Kiwify (Req 4.6, 6.21).
+        /// </summary>
+        public string? CurrentSaleStatus { get; init; }
+
         public string BuyerEmail { get; init; } = string.Empty;
         public string? BuyerName { get; init; }
 

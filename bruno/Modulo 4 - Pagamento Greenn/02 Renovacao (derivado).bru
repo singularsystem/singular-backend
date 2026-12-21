@@ -1,0 +1,71 @@
+meta {
+  name: 02 Renovacao (derivado)
+  type: http
+  seq: 2
+}
+
+post {
+  url: {{baseUrl}}/api/v1/integrations/checkout/webhook/greenn
+  body: text
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+  X-Webhook-Token: {{greennWebhookToken}}
+}
+
+body:text {
+  {{greennRawBody}}
+}
+
+script:pre-request {
+  const newSaleId = 10990000 + (Math.floor(Date.now() / 1000) % 100000);
+  const contractId = Number(bru.getVar("greennContractId") || 613905);
+  bru.setVar("greennSaleId", String(newSaleId));
+
+  // PAYLOAD DERIVADO (sem Payload_Real de renovacao — evidencia E10):
+  // derivado de card-cancel-02-contract-paid.json com currentSale.id novo e mesmo contract.id.
+  const body = JSON.stringify({
+    type: "contract",
+    event: "contractUpdated",
+    oldStatus: "paid",
+    currentStatus: "paid",
+    currentSale: {
+      id: newSaleId,
+      type: "SUBSCRIPTION",
+      status: "paid",
+      method: "CREDIT_CARD"
+    },
+    contract: {
+      id: contractId,
+      status: "paid",
+      current_period_end: "2027-02-15 19:32:27"
+    },
+    client: {
+      name: "Comprador Teste Greenn",
+      email: bru.getEnvVar("buyerEmail"),
+      cpf_cnpj: "529.982.247-25"
+    },
+    product: {
+      id: 213761,
+      type: "SUBSCRIPTION",
+      period: 30
+    },
+    offer: {
+      hash: bru.getEnvVar("greennOfferStandard")
+    }
+  });
+
+  bru.setVar("greennRawBody", body);
+}
+
+assert {
+  res.status: eq 200
+  res.body.success: eq true
+}
+
+docs {
+  PAYLOAD DERIVADO (evidencia E10 — sem Payload_Real de renovacao).
+  Simula renovacao com currentSale.id novo e mesmo contract.id. Mantem 1 usuario e 1 PlanSubscription Active.
+}

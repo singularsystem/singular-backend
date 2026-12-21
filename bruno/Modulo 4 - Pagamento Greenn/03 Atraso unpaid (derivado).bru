@@ -1,0 +1,68 @@
+meta {
+  name: 03 Atraso unpaid (derivado)
+  type: http
+  seq: 3
+}
+
+post {
+  url: {{baseUrl}}/api/v1/integrations/checkout/webhook/greenn
+  body: text
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+  X-Webhook-Token: {{greennWebhookToken}}
+}
+
+body:text {
+  {{greennRawBody}}
+}
+
+script:pre-request {
+  const saleId = Number(bru.getVar("greennSaleId") || 10905115);
+  const contractId = Number(bru.getVar("greennContractId") || 613905);
+
+  // PAYLOAD DERIVADO (sem Payload_Real de unpaid): derivado de card-cancel-02-contract-paid.json.
+  const body = JSON.stringify({
+    type: "contract",
+    event: "contractUpdated",
+    oldStatus: "paid",
+    currentStatus: "unpaid",
+    currentSale: {
+      id: saleId,
+      type: "SUBSCRIPTION",
+      status: "waiting_payment",
+      method: "CREDIT_CARD"
+    },
+    contract: {
+      id: contractId,
+      status: "unpaid"
+    },
+    client: {
+      name: "Comprador Teste Greenn",
+      email: bru.getEnvVar("buyerEmail"),
+      cpf_cnpj: "529.982.247-25"
+    },
+    product: {
+      id: 213761,
+      type: "SUBSCRIPTION",
+      period: 30
+    },
+    offer: {
+      hash: bru.getEnvVar("greennOfferStandard")
+    }
+  });
+
+  bru.setVar("greennRawBody", body);
+}
+
+assert {
+  res.status: eq 200
+  res.body.success: eq true
+}
+
+docs {
+  PAYLOAD DERIVADO (atraso / unpaid).
+  Mapeia para SubscriptionLate e transiciona a assinatura para PastDue (mesmo comportamento da Kiwify).
+}

@@ -41,7 +41,8 @@ namespace SingularSystem.Services
         string? RecipientEmail,
         string? RecipientName,
         string? PlanName,
-        string? Reason);
+        string? Reason,
+        bool StateChanged = false);
 
     public interface IProvisioningService
     {

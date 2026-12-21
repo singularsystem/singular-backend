@@ -246,7 +246,7 @@ namespace SingularSystem.Tests.Checkout
                     var prov = new ProvisioningService(db, userMgr, roleMgr, planRes, sched, new CapturingLogger<ProvisioningService>());
                     var trans = new SubscriptionTransitionService(db, userMgr, planRes, new CapturingLogger<SubscriptionTransitionService>());
                     var job = new ProcessCheckoutEventJob(
-                        db, setupHarness.Adapter, auditSvc, prov, trans, sched,
+                        db, setupHarness.AdapterSelector, auditSvc, prov, trans, sched,
                         Microsoft.Extensions.Options.Options.Create(setupHarness.Options),
                         new CapturingLogger<ProcessCheckoutEventJob>());
 
@@ -308,7 +308,7 @@ namespace SingularSystem.Tests.Checkout
                     var auditSvc1 = new CheckoutAuditTrailService(instance1.Db, protector1, new CapturingLogger<CheckoutAuditTrailService>());
                     var failingScheduler = new RecordingCheckoutJobScheduler { FailNextEventEnqueue = true };
                     var ctrl1 = new CheckoutWebhookController(
-                        instance1.Adapter, instance1.Db, auditSvc1, failingScheduler,
+                        instance1.AdapterSelector, instance1.Db, auditSvc1, failingScheduler,
                         new CapturingLogger<CheckoutWebhookController>());
 
                     var json = JsonSerializer.Serialize(new
@@ -349,7 +349,7 @@ namespace SingularSystem.Tests.Checkout
                     Assert.Single(scheduler2.EnqueuedEvents);
 
                     var processJob2 = new ProcessCheckoutEventJob(
-                        instance2.Db, instance2.Adapter, auditSvc2,
+                        instance2.Db, instance2.AdapterSelector, auditSvc2,
                         instance2.ProvisioningService, instance2.TransitionService, scheduler2,
                         Microsoft.Extensions.Options.Options.Create(instance2.Options),
                         new CapturingLogger<ProcessCheckoutEventJob>());

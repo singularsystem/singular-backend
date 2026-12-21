@@ -6,6 +6,8 @@ using System.Threading.Tasks;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+using SingularSystem.Configuration;
 using SingularSystem.Domain.Plans;
 using SingularSystem.Domain.Plans.Enums;
 using SingularSystem.Integrations.Checkout;
@@ -32,6 +34,7 @@ namespace SingularSystem.Services
         private readonly ICheckoutJobScheduler _jobScheduler;
         private readonly ILogger<ProvisioningService> _logger;
         private readonly IRoleProvisioningRule _roleProvisioningRule;
+        private readonly CheckoutOptions _checkoutOptions;
 
         public ProvisioningService(
             AppDbContext db,
@@ -40,7 +43,8 @@ namespace SingularSystem.Services
             ICheckoutProductPlanResolver planResolver,
             ICheckoutJobScheduler jobScheduler,
             ILogger<ProvisioningService> logger,
-            IRoleProvisioningRule? roleProvisioningRule = null)
+            IRoleProvisioningRule? roleProvisioningRule = null,
+            IOptions<CheckoutOptions>? checkoutOptions = null)
         {
             _db = db ?? throw new ArgumentNullException(nameof(db));
             _userManager = userManager ?? throw new ArgumentNullException(nameof(userManager));
@@ -49,6 +53,7 @@ namespace SingularSystem.Services
             _jobScheduler = jobScheduler ?? throw new ArgumentNullException(nameof(jobScheduler));
             _logger = logger ?? throw new ArgumentNullException(nameof(logger));
             _roleProvisioningRule = roleProvisioningRule ?? new RoleProvisioningRule();
+            _checkoutOptions = checkoutOptions?.Value ?? new CheckoutOptions();
         }
 
         public Task<ProvisioningTransactionResult> ProvisionApprovedOrderInTransactionAsync(
@@ -84,6 +89,19 @@ namespace SingularSystem.Services
                 throw new CheckoutNonTransientException(
                     "MALFORMED_EMAIL",
                     "Endereço de e-mail do comprador ausente ou malformado.");
+            }
+
+            // 1b. Regra de ExternalPaymentId por Gateway (Req 6.9, 6.12, 6.13, 6.16, 6.17):
+            // Greenn usa ExternalSubscriptionId quando preenchido, senão ExternalOrderId; se ambos ausentes,
+            // não provisiona e deixa elegível a nova tentativa sem criar Tenant, usuário nem PlanSubscription.
+            var resolvedExternalPaymentId = ResolveExternalPaymentId(checkoutEvent);
+            if (string.Equals(checkoutEvent.Gateway, GreennGatewayAdapter.CanonicalGatewayName, StringComparison.OrdinalIgnoreCase) &&
+                string.IsNullOrWhiteSpace(resolvedExternalPaymentId))
+            {
+                _logger.LogError(
+                    "ProvisioningService: evento Greenn sem ExternalSubscriptionId nem ExternalOrderId; provisionamento abortado sem efeitos.");
+                throw new InvalidOperationException(
+                    "Evento da Greenn sem identificador de assinatura nem de pedido (ExternalSubscriptionId e ExternalOrderId ausentes).");
             }
 
             // 2. Resolução do mapeamento ProductId -> Plano/Cotas/Role (falha não-transitória se ausente — Req 4.9, 9.3)
@@ -182,7 +200,7 @@ namespace SingularSystem.Services
                     Status = SubscriptionStatus.Active,
                     QuotaDocuments = mapping.QuotaDocuments,
                     MaxUsers = resolvedMaxUsers,
-                    ExternalPaymentId = checkoutEvent.ExternalOrderId,
+                    ExternalPaymentId = resolvedExternalPaymentId,
                     StartDate = now,
                     EndDate = periodEnd,
                     FirstActivatedAt = now,
@@ -239,7 +257,7 @@ namespace SingularSystem.Services
                     existingSubscription.MaxUsers = resolvedMaxUsers;
                     if (!isSamePlanContinuation)
                     {
-                        existingSubscription.ExternalPaymentId = checkoutEvent.ExternalOrderId;
+                        existingSubscription.ExternalPaymentId = resolvedExternalPaymentId;
                     }
                     existingSubscription.StartDate = now;
                     existingSubscription.EndDate = isSamePlanContinuation && existingSubscription.EndDate > periodEnd
@@ -258,7 +276,7 @@ namespace SingularSystem.Services
                         Status = SubscriptionStatus.Active,
                         QuotaDocuments = mapping.QuotaDocuments,
                         MaxUsers = resolvedMaxUsers,
-                        ExternalPaymentId = checkoutEvent.ExternalOrderId,
+                        ExternalPaymentId = resolvedExternalPaymentId,
                         StartDate = now,
                         EndDate = periodEnd,
                         CreatedAt = now
@@ -412,7 +430,7 @@ namespace SingularSystem.Services
             var orderCorrelation = sub?.ExternalPaymentId ?? $"resend-{user.Id}";
 
             _jobScheduler.EnqueueEmail(new CheckoutEmailDispatchRequest(
-                Gateway: "Kiwify",
+                Gateway: _checkoutOptions.GetEffectiveDefaultGateway(),
                 ExternalOrderId: orderCorrelation,
                 EmailType: CheckoutEmailType.ResendFirstAccess,
                 RecipientEmail: user.Email,
@@ -425,6 +443,27 @@ namespace SingularSystem.Services
                 ResendNonce: Guid.NewGuid().ToString("N")));
 
             return (true, null);
+        }
+
+        internal static string? ResolveExternalPaymentId(CheckoutEvent checkoutEvent)
+        {
+            if (string.Equals(checkoutEvent.Gateway, GreennGatewayAdapter.CanonicalGatewayName, StringComparison.OrdinalIgnoreCase))
+            {
+                if (!string.IsNullOrWhiteSpace(checkoutEvent.ExternalSubscriptionId))
+                {
+                    return checkoutEvent.ExternalSubscriptionId.Trim();
+                }
+
+                if (!string.IsNullOrWhiteSpace(checkoutEvent.ExternalOrderId))
+                {
+                    return checkoutEvent.ExternalOrderId.Trim();
+                }
+
+                return null;
+            }
+
+            // Kiwify (e demais gateways): preserva exatamente o comportamento anterior.
+            return checkoutEvent.ExternalOrderId;
         }
 
         private async Task EnsureRoleExistsAsync(string roleName)

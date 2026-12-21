@@ -1,0 +1,67 @@
+meta {
+  name: 07 Chargeback (derivado)
+  type: http
+  seq: 7
+}
+
+post {
+  url: {{baseUrl}}/api/v1/integrations/checkout/webhook/greenn
+  body: text
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+  X-Webhook-Token: {{greennWebhookToken}}
+}
+
+body:text {
+  {{greennRawBody}}
+}
+
+script:pre-request {
+  const saleId = Number(bru.getVar("greennSaleId") || 10905115);
+  const contractId = Number(bru.getVar("greennContractId") || 613905);
+
+  // PAYLOAD DERIVADO (sem Payload_Real de chargeback — evidencia E10):
+  // derivado de card-refund-01-sale-refunded.json com currentStatus = chargedback.
+  const body = JSON.stringify({
+    type: "sale",
+    event: "saleUpdated",
+    oldStatus: "paid",
+    currentStatus: "chargedback",
+    sale: {
+      id: saleId,
+      contract_id: 436344,
+      type: "SUBSCRIPTION",
+      status: "chargedback",
+      method: "CREDIT_CARD"
+    },
+    client: {
+      name: "Comprador Teste Greenn",
+      email: bru.getEnvVar("buyerEmail"),
+      cpf_cnpj: "529.982.247-25"
+    },
+    product: {
+      id: 213761,
+      type: "SUBSCRIPTION",
+      period: 30
+    },
+    offer: {
+      hash: bru.getEnvVar("greennOfferStandard")
+    },
+    client_has_contract_id: contractId
+  });
+
+  bru.setVar("greennRawBody", body);
+}
+
+assert {
+  res.status: eq 200
+  res.body.success: eq true
+}
+
+docs {
+  PAYLOAD DERIVADO (evidencia E10 — sem Payload_Real de chargeback).
+  Mapeia para Chargeback e suspende imediatamente a PlanSubscription.
+}

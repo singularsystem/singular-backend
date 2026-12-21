@@ -100,7 +100,8 @@ namespace SingularSystem.Tests
                 ["Smtp:FromAddress"] = "noreply@singularsystem.com.br",
                 ["IntegrationSettings:ApiKey"] = "test_integration_key_123",
                 ["PublicValidation:BaseUrl"] = "https://app.singularsystem.com.br",
-                ["Checkout:Kiwify:WebhookToken"] = "kiwify_test_webhook_token"
+                ["Checkout:Kiwify:WebhookToken"] = "kiwify_test_webhook_token",
+                ["Checkout:Greenn:WebhookToken"] = "greenn_test_webhook_token"
             };
 
             var config = new ConfigurationBuilder()
