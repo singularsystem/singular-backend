@@ -8,6 +8,8 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+using SingularSystem.Configuration;
 using SingularSystem.Integrations.Checkout;
 using SingularSystem.Jobs;
 using SingularSystem.Models;
@@ -18,8 +20,10 @@ namespace SingularSystem.Controllers.Integrations
 {
     /// <summary>
     /// Endpoint público receptor de webhooks de checkout (Fase 1 — fast-ack &lt; 800ms).
-    /// Rota: <c>POST /api/v1/integrations/checkout/webhook</c>.
-    /// Sem <c>[Authorize]</c>: autenticado por HMAC (Req 1.1–1.8, 2.1–2.9, 7.1–7.8).
+    /// Rotas:
+    /// - <c>POST /api/v1/integrations/checkout/webhook</c> (Kiwify)
+    /// - <c>POST /api/v1/integrations/checkout/webhook/greenn</c> (Greenn)
+    /// Sem <c>[Authorize]</c>: autenticado pelo mecanismo do gateway correspondente (HMAC Kiwify / X-Webhook-Token Greenn).
     /// Nenhuma etapa de provisionamento, transição de status ou envio de e-mail ocorre no ciclo síncrono.
     /// </summary>
     [Route("api/v1/integrations/checkout")]
@@ -28,43 +32,77 @@ namespace SingularSystem.Controllers.Integrations
     public sealed class CheckoutWebhookController : ControllerBase
     {
         /// <summary>
-        /// Limite máximo do corpo da requisição: 1 MB = 1.048.576 bytes (Req 2.8, 7.8).
+        /// Limite máximo do corpo da requisição: 1 MB = 1.048.576 bytes (Req 2.8, 7.8, 12.2).
         /// </summary>
         public const int MaxPayloadBytes = 1_048_576;
 
-        private readonly ICheckoutGatewayAdapter _adapter;
+        public const string GenericUnauthorizedMessage = "Não autorizado.";
+
+        private readonly ICheckoutGatewayAdapterSelector _adapterSelector;
         private readonly AppDbContext _db;
         private readonly ICheckoutAuditTrailService _auditTrail;
         private readonly ICheckoutJobScheduler _jobScheduler;
         private readonly ILogger<CheckoutWebhookController> _logger;
+        private readonly IOptionsMonitor<CheckoutOptions>? _optionsMonitor;
 
         public CheckoutWebhookController(
-            ICheckoutGatewayAdapter adapter,
+            ICheckoutGatewayAdapterSelector adapterSelector,
             AppDbContext db,
             ICheckoutAuditTrailService auditTrail,
             ICheckoutJobScheduler jobScheduler,
-            ILogger<CheckoutWebhookController> logger)
+            ILogger<CheckoutWebhookController> logger,
+            IOptionsMonitor<CheckoutOptions>? optionsMonitor = null)
         {
-            _adapter = adapter ?? throw new ArgumentNullException(nameof(adapter));
+            _adapterSelector = adapterSelector ?? throw new ArgumentNullException(nameof(adapterSelector));
             _db = db ?? throw new ArgumentNullException(nameof(db));
             _auditTrail = auditTrail ?? throw new ArgumentNullException(nameof(auditTrail));
             _jobScheduler = jobScheduler ?? throw new ArgumentNullException(nameof(jobScheduler));
             _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+            _optionsMonitor = optionsMonitor;
         }
 
         [HttpPost("webhook")]
         [RequestSizeLimit(MaxPayloadBytes + 1024)]
-        public async Task<IActionResult> Webhook(CancellationToken cancellationToken)
+        public Task<IActionResult> Webhook(CancellationToken cancellationToken)
         {
+            var options = _optionsMonitor?.CurrentValue ?? new CheckoutOptions();
+            var enabled = options.Kiwify?.Enabled ?? true;
+            var adapter = _adapterSelector.ResolveForRoute(KiwifyGatewayAdapter.CanonicalGatewayName);
+            return ProcessWebhookAsync(adapter, enabled, requireHttps: false, useGenericUnauthorizedBody: false, cancellationToken);
+        }
+
+        [HttpPost("webhook/greenn")]
+        [RequestSizeLimit(MaxPayloadBytes + 1024)]
+        public Task<IActionResult> WebhookGreenn(CancellationToken cancellationToken)
+        {
+            var options = _optionsMonitor?.CurrentValue ?? new CheckoutOptions();
+            var enabled = options.Greenn?.Enabled ?? true;
+            var adapter = _adapterSelector.ResolveForRoute(GreennGatewayAdapter.CanonicalGatewayName);
+            return ProcessWebhookAsync(adapter, enabled, requireHttps: true, useGenericUnauthorizedBody: true, cancellationToken);
+        }
+
+        private async Task<IActionResult> ProcessWebhookAsync(
+            ICheckoutGatewayAdapter adapter,
+            bool gatewayEnabled,
+            bool requireHttps,
+            bool useGenericUnauthorizedBody,
+            CancellationToken cancellationToken)
+        {
+            // 0. Gateway desligado: responde HTTP 404 antes de ler o corpo e sem qualquer efeito (Req 5.7, 5.8).
+            if (!gatewayEnabled)
+            {
+                return NotFound();
+            }
+
             var requestId = HttpContext?.TraceIdentifier ?? Guid.NewGuid().ToString("N");
             var sourceIp = HttpContext?.Connection?.RemoteIpAddress?.ToString();
 
-            // 1. Rejeição imediata de corpo > 1 MB (1.048.576 bytes) antes de leitura completa (Req 2.8, 7.8).
+            // 1. Rejeição imediata de corpo > 1 MB (1.048.576 bytes) antes de leitura completa e antes do token (Req 2.8, 7.8, 12.2).
             if (Request.ContentLength.HasValue && Request.ContentLength.Value > MaxPayloadBytes)
             {
                 _logger.LogWarning(
-                    "Webhook checkout rejeitado por tamanho excedido (413). RequestId={RequestId}",
-                    requestId);
+                    "Webhook checkout rejeitado por tamanho excedido (413). Gateway={Gateway} RequestId={RequestId}",
+                    adapter.GatewayName, requestId);
                 return StatusCode(StatusCodes.Status413PayloadTooLarge, new ApiResponse<object>
                 {
                     Success = false,
@@ -72,13 +110,13 @@ namespace SingularSystem.Controllers.Integrations
                 });
             }
 
-            // 2. Leitura do corpo bruto com buffering e limite rígido de 1 MB (Req 2.1, 2.8, 2.9).
+            // 2. Leitura do corpo bruto com buffering e limite rígido de 1 MB (Req 2.1, 2.8, 2.9, 12.2).
             var (oversized, rawBody) = await ReadRawBodyWithLimitAsync(Request, MaxPayloadBytes, cancellationToken);
             if (oversized)
             {
                 _logger.LogWarning(
-                    "Webhook checkout rejeitado por tamanho excedido durante leitura (413). RequestId={RequestId}",
-                    requestId);
+                    "Webhook checkout rejeitado por tamanho excedido durante leitura (413). Gateway={Gateway} RequestId={RequestId}",
+                    adapter.GatewayName, requestId);
                 return StatusCode(StatusCodes.Status413PayloadTooLarge, new ApiResponse<object>
                 {
                     Success = false,
@@ -86,15 +124,29 @@ namespace SingularSystem.Controllers.Integrations
                 });
             }
 
+            // 2b. Exigência de HTTPS na rota da Greenn (Req 12.1): responde 401 genérico sem detalhes se chegar por HTTP.
+            if (requireHttps && !IsHttpsRequest(Request))
+            {
+                _logger.LogWarning(
+                    "Webhook checkout rejeitado por ausência de HTTPS. Gateway={Gateway} RequestId={RequestId}",
+                    adapter.GatewayName, requestId);
+
+                return Unauthorized(new ApiResponse<object>
+                {
+                    Success = false,
+                    Message = GenericUnauthorizedMessage
+                });
+            }
+
             // 3. Verificação de segredo configurado (Req 2.6: 401 genérico sem revelar nome da env ou valor).
-            if (!_adapter.IsSecretConfigured())
+            if (!adapter.IsSecretConfigured())
             {
                 _logger.LogError(
-                    "Webhook checkout rejeitado: erro de configuração de autenticação do gateway. RequestId={RequestId}",
-                    requestId);
+                    "Webhook checkout rejeitado: erro de configuração de autenticação do gateway. Gateway={Gateway} RequestId={RequestId}",
+                    adapter.GatewayName, requestId);
 
                 await _auditTrail.RecordReceptionAsync(
-                    gateway: _adapter.GatewayName,
+                    gateway: adapter.GatewayName,
                     externalOrderId: $"req-{requestId}",
                     eventType: "config_error",
                     sourceIp: sourceIp,
@@ -110,29 +162,39 @@ namespace SingularSystem.Controllers.Integrations
                 });
             }
 
-            // 4. Validação HMAC ANTES de qualquer parsing ou desserialização (Req 2.1, 2.2, 2.3, 2.4).
-            if (!_adapter.ValidateSignature(rawBody, Request))
+            // 4. Validação de autenticação (HMAC Kiwify / X-Webhook-Token Greenn) ANTES de qualquer parsing (Req 2.1–2.8, 12.4).
+            if (!adapter.ValidateSignature(rawBody, Request))
             {
-                // Req 2.2: log sanitizado contendo APENAS resultado da validação e identificador da requisição
-                // (sem corpo, sem assinatura, sem PII e sem segredo).
+                // Req 2.2, 2.7: log sanitizado contendo APENAS resultado da validação e identificador da requisição
+                // (sem corpo, sem assinatura/token, sem PII e sem segredo).
                 _logger.LogWarning(
-                    "Webhook checkout validação HMAC: Resultado=rejeitado RequestId={RequestId}",
-                    requestId);
+                    "Webhook checkout validação de autenticação: Gateway={Gateway} Resultado=rejeitado RequestId={RequestId}",
+                    adapter.GatewayName, requestId);
 
-                await _auditTrail.RecordReceptionAsync(
-                    gateway: _adapter.GatewayName,
-                    externalOrderId: $"req-{requestId}",
-                    eventType: "unauthorized",
-                    sourceIp: sourceIp,
-                    result: CheckoutAuditEvent.ResultRejeitado,
-                    rawPayload: rawBody,
-                    failureReason: "Assinatura HMAC ausente, malformada ou inválida.",
-                    cancellationToken: cancellationToken);
+                if (!useGenericUnauthorizedBody)
+                {
+                    await _auditTrail.RecordReceptionAsync(
+                        gateway: adapter.GatewayName,
+                        externalOrderId: $"req-{requestId}",
+                        eventType: "unauthorized",
+                        sourceIp: sourceIp,
+                        result: CheckoutAuditEvent.ResultRejeitado,
+                        rawPayload: rawBody,
+                        failureReason: "Assinatura HMAC ausente, malformada ou inválida.",
+                        cancellationToken: cancellationToken);
 
+                    return Unauthorized(new ApiResponse<object>
+                    {
+                        Success = false,
+                        Message = "Assinatura HMAC inválida."
+                    });
+                }
+
+                // Req 2.5, 12.4, Property 19: resposta 401 idêntica e sem detalhes, sem gravar idempotência nem enfileirar job.
                 return Unauthorized(new ApiResponse<object>
                 {
                     Success = false,
-                    Message = "Assinatura HMAC inválida."
+                    Message = GenericUnauthorizedMessage
                 });
             }
 
@@ -140,16 +202,16 @@ namespace SingularSystem.Controllers.Integrations
             CheckoutEvent parsedEvent;
             try
             {
-                parsedEvent = _adapter.Parse(rawBody);
+                parsedEvent = adapter.Parse(rawBody);
             }
             catch (JsonException)
             {
                 _logger.LogWarning(
-                    "Webhook checkout rejeitado: JSON malformado (400). RequestId={RequestId}",
-                    requestId);
+                    "Webhook checkout rejeitado: JSON malformado (400). Gateway={Gateway} RequestId={RequestId}",
+                    adapter.GatewayName, requestId);
 
                 await _auditTrail.RecordReceptionAsync(
-                    gateway: _adapter.GatewayName,
+                    gateway: adapter.GatewayName,
                     externalOrderId: $"req-{requestId}",
                     eventType: "malformed_json",
                     sourceIp: sourceIp,
@@ -165,9 +227,9 @@ namespace SingularSystem.Controllers.Integrations
                 });
             }
 
-            var key = _adapter.ExtractIdempotencyKey(parsedEvent);
+            var key = adapter.ExtractIdempotencyKey(parsedEvent);
 
-            // 6. Evento fora da lista fechada → 200 + auditoria "nao-mapeado", sem efeito (Req 1.5).
+            // 6. Evento fora da lista fechada → 200 + auditoria "nao-mapeado", sem efeito (Req 1.5, 4.10, 4.19).
             if (parsedEvent.EventType == CheckoutEventType.Unknown)
             {
                 await _auditTrail.RecordReceptionAsync(
@@ -300,6 +362,22 @@ namespace SingularSystem.Controllers.Integrations
                 Success = true,
                 Message = "Evento recebido e aceito para processamento assíncrono."
             });
+        }
+
+        private static bool IsHttpsRequest(HttpRequest request)
+        {
+            if (request.IsHttps)
+            {
+                return true;
+            }
+
+            if (request.Headers.TryGetValue("X-Forwarded-Proto", out var protoValues) && protoValues.Count > 0)
+            {
+                var proto = protoValues.ToString().Split(',')[0].Trim();
+                return string.Equals(proto, "https", StringComparison.OrdinalIgnoreCase);
+            }
+
+            return false;
         }
 
         private static async Task<(bool Oversized, byte[] RawBody)> ReadRawBodyWithLimitAsync(

@@ -29,6 +29,7 @@ namespace SingularSystem.Configuration
         public const string DefaultSupportEmail = "singularsystemm@gmail.com";
 
         public KiwifyCheckoutOptions Kiwify { get; set; } = new();
+        public GreennCheckoutOptions Greenn { get; set; } = new();
         public CheckoutRetryOptions Retry { get; set; } = new();
         public CheckoutEmailRetryOptions EmailRetry { get; set; } = new();
         public CheckoutAlertOptions Alert { get; set; } = new();
@@ -70,11 +71,21 @@ namespace SingularSystem.Configuration
         /// </summary>
         public string FrontendUrl { get; set; } = "https://app.singularsystem.com.br";
 
+        /// <summary>
+        /// Gateway padrão usado em fluxos sem gateway no contexto (ex.: reenvio de primeiro acesso,
+        /// redefinição de senha e entradas de ProductPlanMap sem campo gateway).
+        /// Deve ser alterado para "Greenn" no mesmo deploy em que a Kiwify for desligada (Req 8.5, 9.1–9.3).
+        /// </summary>
+        public string DefaultGateway { get; set; } = "Kiwify";
+
         public IReadOnlyCollection<string> GetEffectiveCommonEmailDomains() =>
             CommonEmailDomains is { Count: > 0 } ? CommonEmailDomains : DefaultCommonEmailDomains;
 
         public string GetEffectiveSupportEmail() =>
             string.IsNullOrWhiteSpace(SupportEmail) ? DefaultSupportEmail : SupportEmail.Trim();
+
+        public string GetEffectiveDefaultGateway() =>
+            string.IsNullOrWhiteSpace(DefaultGateway) ? "Kiwify" : DefaultGateway.Trim();
     }
 
     public sealed class CheckoutQuotaOptions
@@ -142,7 +153,12 @@ namespace SingularSystem.Configuration
         public const string SectionName = "Checkout:Kiwify";
 
         /// <summary>
-        /// Token secreto do webhook Kiwify (obrigatório, validado fail-fast no startup — Req 2.5).
+        /// Habilita ou desabilita a rota de webhook da Kiwify (padrão true — Req 5.7).
+        /// </summary>
+        public bool Enabled { get; set; } = true;
+
+        /// <summary>
+        /// Token secreto do webhook Kiwify (obrigatório quando Enabled=true, validado fail-fast no startup — Req 2.5, 8.10).
         /// </summary>
         public string WebhookToken { get; set; } = string.Empty;
 
@@ -155,6 +171,26 @@ namespace SingularSystem.Configuration
         /// Algoritmo HMAC configurado para o adapter ("SHA1" default oficial Kiwify, ou "SHA256" — Req 2.7).
         /// </summary>
         public string HmacAlgorithm { get; set; } = "SHA1";
+    }
+
+    public sealed class GreennCheckoutOptions
+    {
+        public const string SectionName = "Checkout:Greenn";
+
+        /// <summary>
+        /// Habilita ou desabilita a rota de webhook da Greenn (padrão true — Req 5.8).
+        /// </summary>
+        public bool Enabled { get; set; } = true;
+
+        /// <summary>
+        /// Token estático enviado pela Greenn no header X-Webhook-Token (obrigatório quando Enabled=true — Req 8.1, 8.2, 8.10).
+        /// </summary>
+        public string WebhookToken { get; set; } = string.Empty;
+
+        /// <summary>
+        /// Token opcional de API da Greenn (reservado; não usado nesta feature — Req 6.6, 8.1).
+        /// </summary>
+        public string? ApiToken { get; set; }
     }
 
     public sealed class CheckoutRetryOptions

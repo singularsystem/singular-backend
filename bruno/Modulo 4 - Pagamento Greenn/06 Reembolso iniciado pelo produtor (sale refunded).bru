@@ -1,0 +1,66 @@
+meta {
+  name: 06 Reembolso iniciado pelo produtor (sale refunded)
+  type: http
+  seq: 6
+}
+
+post {
+  url: {{baseUrl}}/api/v1/integrations/checkout/webhook/greenn
+  body: text
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+  X-Webhook-Token: {{greennWebhookToken}}
+}
+
+body:text {
+  {{greennRawBody}}
+}
+
+script:pre-request {
+  const saleId = Number(bru.getVar("greennSaleId") || 10900696);
+  const contractId = Number(bru.getVar("greennContractId") || 613793);
+
+  // Baseado na fixture real card-refund-01-sale-refunded.json (evidencia E8)
+  const body = JSON.stringify({
+    type: "sale",
+    event: "saleUpdated",
+    oldStatus: "refunded",
+    currentStatus: "refunded",
+    sale: {
+      id: saleId,
+      contract_id: 436344,
+      type: "SUBSCRIPTION",
+      status: "refunded",
+      method: "CREDIT_CARD"
+    },
+    client: {
+      name: "Comprador Teste Greenn",
+      email: bru.getEnvVar("buyerEmail"),
+      cpf_cnpj: "529.982.247-25"
+    },
+    product: {
+      id: 213761,
+      type: "SUBSCRIPTION",
+      period: 30
+    },
+    offer: {
+      hash: bru.getEnvVar("greennOfferStandard")
+    },
+    client_has_contract_id: contractId
+  });
+
+  bru.setVar("greennRawBody", body);
+}
+
+assert {
+  res.status: eq 200
+  res.body.success: eq true
+}
+
+docs {
+  Baseado na fixture real `card-refund-01-sale-refunded.json` (evidencia E8 — reembolso iniciado pelo produtor).
+  Suspende imediatamente a PlanSubscription via OrderRefunded.
+}

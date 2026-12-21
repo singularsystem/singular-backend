@@ -264,9 +264,12 @@ namespace SingularSystem.Services.Antifraud
                 ? CheckoutOptions.DefaultSupportEmail
                 : options.SupportEmail.Trim();
 
-            // Req 14.4: NUNCA incluir CPF, Hash_CPF, nome ou e-mail do comprador no pedido de e-mail
+            // Req 9.2, 14.4: propaga o Gateway do evento (com DefaultGateway de configuração como fallback);
+            // NUNCA incluir CPF, Hash_CPF, nome ou e-mail do comprador no pedido de e-mail.
             _jobScheduler.EnqueueEmail(new CheckoutEmailDispatchRequest(
-                Gateway: string.IsNullOrWhiteSpace(checkoutEvent.Gateway) ? "Kiwify" : checkoutEvent.Gateway.Trim(),
+                Gateway: string.IsNullOrWhiteSpace(checkoutEvent.Gateway)
+                    ? options.GetEffectiveDefaultGateway()
+                    : checkoutEvent.Gateway.Trim(),
                 ExternalOrderId: orderId,
                 EmailType: CheckoutEmailType.BlockedPurchaseSupportAlert,
                 RecipientEmail: supportEmail,

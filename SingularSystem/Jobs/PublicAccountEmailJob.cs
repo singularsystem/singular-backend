@@ -4,6 +4,8 @@ using System.Threading.Tasks;
 using Hangfire;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+using SingularSystem.Configuration;
 using SingularSystem.Models.Entities;
 using SingularSystem.Security;
 using SingularSystem.Services;
@@ -36,17 +38,20 @@ namespace SingularSystem.Jobs
         private readonly IProvisioningService _provisioningService;
         private readonly ICheckoutJobScheduler _jobScheduler;
         private readonly ILogger<PublicAccountEmailJob> _logger;
+        private readonly CheckoutOptions _checkoutOptions;
 
         public PublicAccountEmailJob(
             UserManager<ApplicationUser> userManager,
             IProvisioningService provisioningService,
             ICheckoutJobScheduler jobScheduler,
-            ILogger<PublicAccountEmailJob> logger)
+            ILogger<PublicAccountEmailJob> logger,
+            IOptions<CheckoutOptions>? checkoutOptions = null)
         {
             _userManager = userManager ?? throw new ArgumentNullException(nameof(userManager));
             _provisioningService = provisioningService ?? throw new ArgumentNullException(nameof(provisioningService));
             _jobScheduler = jobScheduler ?? throw new ArgumentNullException(nameof(jobScheduler));
             _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+            _checkoutOptions = checkoutOptions?.Value ?? new CheckoutOptions();
         }
 
         public async Task ExecuteAsync(
@@ -111,7 +116,7 @@ namespace SingularSystem.Jobs
                 var nonce = Guid.NewGuid().ToString("N");
 
                 _jobScheduler.EnqueueEmail(new CheckoutEmailDispatchRequest(
-                    Gateway: "Kiwify",
+                    Gateway: _checkoutOptions.GetEffectiveDefaultGateway(),
                     ExternalOrderId: $"pwreset-{user.Id}",
                     EmailType: CheckoutEmailType.PasswordReset,
                     RecipientEmail: user.Email,

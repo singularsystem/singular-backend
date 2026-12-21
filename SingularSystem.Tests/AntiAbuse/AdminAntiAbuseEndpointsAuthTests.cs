@@ -153,7 +153,8 @@ namespace SingularSystem.Tests.AntiAbuse
                 .AddInMemoryCollection(new Dictionary<string, string?>
                 {
                     ["Checkout:HashCpfSecret"] = "segredo-di-teste",
-                    ["Checkout:Kiwify:WebhookToken"] = "token-di-teste"
+                    ["Checkout:Kiwify:WebhookToken"] = "token-di-teste",
+                    ["Checkout:Greenn:WebhookToken"] = "token-greenn-di-teste"
                 })
                 .Build();
 
@@ -169,6 +170,8 @@ namespace SingularSystem.Tests.AntiAbuse
             services.Configure<CheckoutOptions>(config.GetSection(CheckoutOptions.SectionName));
             services.AddSingleton<CheckoutPayloadProtector>();
             services.AddScoped<ICheckoutGatewayAdapter, KiwifyGatewayAdapter>();
+            services.AddScoped<ICheckoutGatewayAdapter, GreennGatewayAdapter>();
+            services.AddScoped<ICheckoutGatewayAdapterSelector, CheckoutGatewayAdapterSelector>();
             services.AddScoped<ICheckoutProductPlanResolver, CheckoutProductPlanResolver>();
             services.AddScoped<ICheckoutAuditTrailService, CheckoutAuditTrailService>();
             services.AddScoped<ICheckoutEmailService, CheckoutEmailService>();
@@ -227,7 +230,7 @@ namespace SingularSystem.Tests.AntiAbuse
         private CheckoutAuditController CreateAdminController()
         {
             var monitor = new MutableOptionsMonitor<CheckoutOptions>(_harness.Options);
-            var reprocessor = new BlockedPurchaseReprocessor(_harness.Db, _harness.AuditTrail, _harness.Adapter, _harness.ProvisioningService);
+            var reprocessor = new BlockedPurchaseReprocessor(_harness.Db, _harness.AuditTrail, _harness.AdapterSelector, _harness.ProvisioningService);
             var releaseService = new BlockReleaseService(_harness.Db, reprocessor, monitor, _harness.Scheduler, _harness.AuditTrail);
 
             var controller = new CheckoutAuditController(

@@ -56,6 +56,7 @@ namespace SingularSystem.Tests.Checkout
     public sealed class CheckoutTestHarness : IDisposable
     {
         public const string DefaultSecret = "kiwify-token-de-teste";
+        public const string DefaultGreennSecret = "greenn-token-de-teste";
 
         private readonly SqliteConnection? _inMemoryConnection;
         private readonly string? _tempDbPath;
@@ -68,6 +69,8 @@ namespace SingularSystem.Tests.Checkout
         public RoleManager<IdentityRole> RoleManager { get; }
         public CheckoutOptions Options { get; }
         public KiwifyGatewayAdapter Adapter { get; }
+        public GreennGatewayAdapter GreennAdapter { get; }
+        public ICheckoutGatewayAdapterSelector AdapterSelector { get; }
         public CheckoutPayloadProtector Protector { get; }
         public CheckoutAuditTrailService AuditTrail { get; }
         public CheckoutProductPlanResolver PlanResolver { get; }
@@ -95,9 +98,15 @@ namespace SingularSystem.Tests.Checkout
             {
                 Kiwify = new KiwifyCheckoutOptions
                 {
+                    Enabled = true,
                     WebhookToken = DefaultSecret,
                     SignatureParam = "signature",
                     HmacAlgorithm = "SHA1"
+                },
+                Greenn = new GreennCheckoutOptions
+                {
+                    Enabled = true,
+                    WebhookToken = DefaultGreennSecret
                 },
                 Retry = new CheckoutRetryOptions { Attempts = 3, DelaySeconds = 60 },
                 EmailRetry = new CheckoutEmailRetryOptions { MaxAttempts = 5, InitialDelaySeconds = 30, MaxDelaySeconds = 480 },
@@ -169,14 +178,16 @@ namespace SingularSystem.Tests.Checkout
             var dpProvider = Scope.ServiceProvider.GetRequiredService<IDataProtectionProvider>();
             Protector = new CheckoutPayloadProtector(dpProvider);
             Adapter = new KiwifyGatewayAdapter(Options.Kiwify);
+            GreennAdapter = new GreennGatewayAdapter(Options.Greenn);
+            AdapterSelector = new CheckoutGatewayAdapterSelector(new ICheckoutGatewayAdapter[] { Adapter, GreennAdapter });
             AuditTrail = new CheckoutAuditTrailService(Db, Protector, new CapturingLogger<CheckoutAuditTrailService>());
             PlanResolver = new CheckoutProductPlanResolver(Db, Microsoft.Extensions.Options.Options.Create(Options));
             EmailTemplateService = new CheckoutEmailService(Options);
-            ProvisioningService = new ProvisioningService(Db, UserManager, RoleManager, PlanResolver, Scheduler, ProvisioningLogger);
+            ProvisioningService = new ProvisioningService(Db, UserManager, RoleManager, PlanResolver, Scheduler, ProvisioningLogger, checkoutOptions: Microsoft.Extensions.Options.Options.Create(Options));
             TransitionService = new SubscriptionTransitionService(Db, UserManager, PlanResolver, new CapturingLogger<SubscriptionTransitionService>());
 
             ProcessJob = new ProcessCheckoutEventJob(
-                Db, Adapter, AuditTrail, ProvisioningService, TransitionService, Scheduler,
+                Db, AdapterSelector, AuditTrail, ProvisioningService, TransitionService, Scheduler,
                 Microsoft.Extensions.Options.Options.Create(Options), ProcessJobLogger);
 
             EmailJob = new SendTransactionalEmailJob(
@@ -186,7 +197,7 @@ namespace SingularSystem.Tests.Checkout
                 SkipRealDelayForTesting = true
             };
 
-            WebhookController = new CheckoutWebhookController(Adapter, Db, AuditTrail, Scheduler, WebhookLogger);
+            WebhookController = new CheckoutWebhookController(AdapterSelector, Db, AuditTrail, Scheduler, WebhookLogger);
         }
 
         public async Task<IActionResult> SendSignedWebhookAsync(object payloadObject, string? secretOverride = null)

@@ -78,7 +78,7 @@ namespace SingularSystem.Tests.AntiAbuse
             _harness.Db.SaveChanges();
 
             var reprocessor = new BlockedPurchaseReprocessor(
-                _harness.Db, _harness.AuditTrail, _harness.Adapter, _harness.ProvisioningService, timeProvider: clock);
+                _harness.Db, _harness.AuditTrail, _harness.AdapterSelector, _harness.ProvisioningService, timeProvider: clock);
             var service = new BlockReleaseService(
                 _harness.Db, reprocessor, monitor, _harness.Scheduler, _harness.AuditTrail, timeProvider: clock);
 

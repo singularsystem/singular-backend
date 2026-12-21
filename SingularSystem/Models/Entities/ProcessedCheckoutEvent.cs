@@ -18,7 +18,7 @@ namespace SingularSystem.Models.Entities
 
         [Required]
         [MaxLength(50)]
-        public string Gateway { get; set; } = "Kiwify";
+        public required string Gateway { get; set; }
 
         [Required]
         [MaxLength(255)]
