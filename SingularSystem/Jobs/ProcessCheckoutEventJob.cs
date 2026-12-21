@@ -213,7 +213,10 @@ namespace SingularSystem.Jobs
                             if (emailValid)
                             {
                                 var normalizedEmail = trimmedEmail.ToUpperInvariant();
+                                // IgnoreQueryFilters: contas desativadas (IsActive=false) continuam no banco e ocupam o e-mail;
+                                // a compra deve encontrá-las para reativá-las em vez de tentar criar um usuário duplicado.
                                 existingUser = await _db.Users
+                                    .IgnoreQueryFilters()
                                     .FirstOrDefaultAsync(u => u.NormalizedEmail == normalizedEmail, cancellationToken);
                             }
 
