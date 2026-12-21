@@ -1,0 +1,72 @@
+meta {
+  name: 01 Compra aprovada (contract paid)
+  type: http
+  seq: 1
+}
+
+post {
+  url: {{baseUrl}}/api/v1/integrations/checkout/webhook/greenn
+  body: text
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+  X-Webhook-Token: {{greennWebhookToken}}
+}
+
+body:text {
+  {{greennRawBody}}
+}
+
+script:pre-request {
+  const nowId = Math.floor(Date.now() / 1000);
+  const saleId = 10905000 + (nowId % 100000);
+  const contractId = 613900 + (nowId % 10000);
+  bru.setVar("greennSaleId", String(saleId));
+  bru.setVar("greennContractId", String(contractId));
+
+  // Baseado na fixture real card-cancel-02-contract-paid.json (Fase 0)
+  const body = JSON.stringify({
+    type: "contract",
+    event: "contractUpdated",
+    oldStatus: "created",
+    currentStatus: "paid",
+    currentSale: {
+      id: saleId,
+      type: "SUBSCRIPTION",
+      status: "paid",
+      method: "CREDIT_CARD"
+    },
+    contract: {
+      id: contractId,
+      status: "paid",
+      current_period_end: "2027-01-15 19:32:27"
+    },
+    client: {
+      name: "Comprador Teste Greenn",
+      email: bru.getEnvVar("buyerEmail"),
+      cpf_cnpj: "529.982.247-25"
+    },
+    product: {
+      id: 213761,
+      type: "SUBSCRIPTION",
+      period: 30
+    },
+    offer: {
+      hash: bru.getEnvVar("greennOfferStandard")
+    }
+  });
+
+  bru.setVar("greennRawBody", body);
+}
+
+assert {
+  res.status: eq 200
+  res.body.success: eq true
+}
+
+docs {
+  Compra aprovada da Greenn (Webhook_Contract paid), baseada na fixture real `card-cancel-02-contract-paid.json`.
+  Esperado: 200 OK, provisiona 1 usuario e 1 PlanSubscription Active com ExternalPaymentId = greennContractId.
+}

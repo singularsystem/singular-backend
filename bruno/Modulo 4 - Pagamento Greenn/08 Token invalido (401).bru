@@ -1,0 +1,38 @@
+meta {
+  name: 08 Token invalido (401)
+  type: http
+  seq: 8
+}
+
+post {
+  url: {{baseUrl}}/api/v1/integrations/checkout/webhook/greenn
+  body: json
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+  X-Webhook-Token: token-invalido-teste-401
+}
+
+body:json {
+  {
+    "type": "contract",
+    "event": "contractUpdated",
+    "oldStatus": "created",
+    "currentStatus": "paid",
+    "currentSale": { "id": 10900001, "status": "paid" },
+    "contract": { "id": 613001 },
+    "client": { "email": "teste.401@example.com", "name": "Teste 401" }
+  }
+}
+
+assert {
+  res.status: eq 401
+  res.body.success: eq false
+}
+
+docs {
+  Teste negativo: envia X-Webhook-Token invalido para a rota da Greenn.
+  Esperado: HTTP 401 generico sem detalhes, sem idempotencia e sem enfileirar job.
+}
