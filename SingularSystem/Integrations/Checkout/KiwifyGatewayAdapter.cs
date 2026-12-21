@@ -133,37 +133,37 @@ namespace SingularSystem.Integrations.Checkout
                 throw new JsonException("O corpo do webhook deve ser um objeto JSON.");
             }
 
-            var rawEventType = GetStringCaseInsensitive(root, "webhook_event_type") ?? string.Empty;
+            var rawEventType = CheckoutJsonHelpers.GetStringCaseInsensitive(root, "webhook_event_type") ?? string.Empty;
             var eventType = MapEventType(rawEventType);
 
-            var orderId = GetStringCaseInsensitive(root, "order_id")
-                ?? GetStringCaseInsensitive(root, "subscription_id")
-                ?? GetNestedString(root, "Subscription", "id")
+            var orderId = CheckoutJsonHelpers.GetStringCaseInsensitive(root, "order_id")
+                ?? CheckoutJsonHelpers.GetStringCaseInsensitive(root, "subscription_id")
+                ?? CheckoutJsonHelpers.GetNestedString(root, "Subscription", "id")
                 ?? string.Empty;
 
-            var subscriptionId = GetStringCaseInsensitive(root, "subscription_id")
-                ?? GetNestedString(root, "Subscription", "id");
-            var trialEndUtc = ParseUtc(GetNestedString(root, "Subscription", "trial_end")
-                ?? GetStringCaseInsensitive(root, "trial_end"));
+            var subscriptionId = CheckoutJsonHelpers.GetStringCaseInsensitive(root, "subscription_id")
+                ?? CheckoutJsonHelpers.GetNestedString(root, "Subscription", "id");
+            var trialEndUtc = CheckoutJsonHelpers.ParseUtc(CheckoutJsonHelpers.GetNestedString(root, "Subscription", "trial_end")
+                ?? CheckoutJsonHelpers.GetStringCaseInsensitive(root, "trial_end"));
 
-            var orderStatus = GetStringCaseInsensitive(root, "order_status");
+            var orderStatus = CheckoutJsonHelpers.GetStringCaseInsensitive(root, "order_status");
 
-            var buyerEmail = GetNestedString(root, "Customer", "email")
-                ?? GetStringCaseInsensitive(root, "customer_email")
-                ?? GetStringCaseInsensitive(root, "email")
+            var buyerEmail = CheckoutJsonHelpers.GetNestedString(root, "Customer", "email")
+                ?? CheckoutJsonHelpers.GetStringCaseInsensitive(root, "customer_email")
+                ?? CheckoutJsonHelpers.GetStringCaseInsensitive(root, "email")
                 ?? string.Empty;
 
-            var buyerName = GetNestedString(root, "Customer", "full_name")
-                ?? GetNestedString(root, "Customer", "name")
-                ?? GetStringCaseInsensitive(root, "customer_name");
+            var buyerName = CheckoutJsonHelpers.GetNestedString(root, "Customer", "full_name")
+                ?? CheckoutJsonHelpers.GetNestedString(root, "Customer", "name")
+                ?? CheckoutJsonHelpers.GetStringCaseInsensitive(root, "customer_name");
 
             // Req 3.1, 3.3, 3.5: lê Customer.CPF para uso em memória (Hash_CPF), sem jamais usar SourceIp
-            var buyerCpfRaw = GetNestedString(root, "Customer", "CPF")
-                ?? GetNestedString(root, "Customer", "cpf");
+            var buyerCpfRaw = CheckoutJsonHelpers.GetNestedString(root, "Customer", "CPF")
+                ?? CheckoutJsonHelpers.GetNestedString(root, "Customer", "cpf");
 
-            var productId = GetStringCaseInsensitive(root, "product_id")
-                ?? GetNestedString(root, "Product", "product_id")
-                ?? GetNestedString(root, "Product", "id")
+            var productId = CheckoutJsonHelpers.GetStringCaseInsensitive(root, "product_id")
+                ?? CheckoutJsonHelpers.GetNestedString(root, "Product", "product_id")
+                ?? CheckoutJsonHelpers.GetNestedString(root, "Product", "id")
                 ?? string.Empty;
 
             var maxUsers = ExtractMaxUsers(root);
@@ -229,13 +229,13 @@ namespace SingularSystem.Integrations.Checkout
 
         private static string? ExtractPlanFrequency(JsonElement root)
         {
-            if (!TryGetPropertyCaseInsensitive(root, "Subscription", out var sub) ||
-                !TryGetPropertyCaseInsensitive(sub, "plan", out var plan))
+            if (!CheckoutJsonHelpers.TryGetPropertyCaseInsensitive(root, "Subscription", out var sub) ||
+                !CheckoutJsonHelpers.TryGetPropertyCaseInsensitive(sub, "plan", out var plan))
             {
                 return null;
             }
 
-            var value = GetStringCaseInsensitive(plan, "frequency")?.Trim();
+            var value = CheckoutJsonHelpers.GetStringCaseInsensitive(plan, "frequency")?.Trim();
             return string.IsNullOrEmpty(value) ? null : value;
         }
 
@@ -255,106 +255,23 @@ namespace SingularSystem.Integrations.Checkout
             };
         }
 
-        private static DateTime? ParseUtc(string? value)
-        {
-            if (string.IsNullOrWhiteSpace(value))
-                return null;
-
-            return DateTimeOffset.TryParse(
-                value.Trim(),
-                CultureInfo.InvariantCulture,
-                DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
-                out var parsed)
-                ? parsed.UtcDateTime
-                : null;
-        }
-
         private static int? ExtractMaxUsers(JsonElement root)
         {
             // Tenta extrair MaxUsers de campos convencionados pela Neck System no produto/payload Kiwify (Req 4.10).
-            int? value = TryGetIntCaseInsensitive(root, "max_users")
-                ?? TryGetIntCaseInsensitive(root, "maxUsers")
-                ?? TryGetNestedInt(root, "Product", "max_users")
-                ?? TryGetNestedInt(root, "Product", "maxUsers")
-                ?? TryGetNestedInt(root, "Subscription", "max_users")
-                ?? TryGetNestedInt(root, "Subscription", "maxUsers")
-                ?? TryGetNestedInt(root, "Subscription", "plan", "max_users")
-                ?? TryGetNestedInt(root, "Subscription", "plan", "maxUsers")
-                ?? TryGetNestedInt(root, "metadata", "max_users")
-                ?? TryGetNestedInt(root, "metadata", "maxUsers")
-                ?? TryGetNestedInt(root, "custom_fields", "max_users")
-                ?? TryGetNestedInt(root, "custom_fields", "maxUsers");
+            int? value = CheckoutJsonHelpers.TryGetIntCaseInsensitive(root, "max_users")
+                ?? CheckoutJsonHelpers.TryGetIntCaseInsensitive(root, "maxUsers")
+                ?? CheckoutJsonHelpers.TryGetNestedInt(root, "Product", "max_users")
+                ?? CheckoutJsonHelpers.TryGetNestedInt(root, "Product", "maxUsers")
+                ?? CheckoutJsonHelpers.TryGetNestedInt(root, "Subscription", "max_users")
+                ?? CheckoutJsonHelpers.TryGetNestedInt(root, "Subscription", "maxUsers")
+                ?? CheckoutJsonHelpers.TryGetNestedInt(root, "Subscription", "plan", "max_users")
+                ?? CheckoutJsonHelpers.TryGetNestedInt(root, "Subscription", "plan", "maxUsers")
+                ?? CheckoutJsonHelpers.TryGetNestedInt(root, "metadata", "max_users")
+                ?? CheckoutJsonHelpers.TryGetNestedInt(root, "metadata", "maxUsers")
+                ?? CheckoutJsonHelpers.TryGetNestedInt(root, "custom_fields", "max_users")
+                ?? CheckoutJsonHelpers.TryGetNestedInt(root, "custom_fields", "maxUsers");
 
             return value.HasValue && value.Value > 0 ? value : null;
-        }
-
-        private static bool TryGetPropertyCaseInsensitive(JsonElement element, string name, out JsonElement value)
-        {
-            if (element.ValueKind == JsonValueKind.Object)
-            {
-                foreach (var prop in element.EnumerateObject())
-                {
-                    if (string.Equals(prop.Name, name, StringComparison.OrdinalIgnoreCase))
-                    {
-                        value = prop.Value;
-                        return true;
-                    }
-                }
-            }
-
-            value = default;
-            return false;
-        }
-
-        private static string? GetStringCaseInsensitive(JsonElement element, string name)
-        {
-            if (!TryGetPropertyCaseInsensitive(element, name, out var prop))
-                return null;
-
-            return prop.ValueKind switch
-            {
-                JsonValueKind.String => prop.GetString(),
-                JsonValueKind.Number => prop.GetRawText(),
-                _ => null
-            };
-        }
-
-        private static string? GetNestedString(JsonElement root, string parentName, string childName)
-        {
-            if (!TryGetPropertyCaseInsensitive(root, parentName, out var parent))
-                return null;
-
-            return GetStringCaseInsensitive(parent, childName);
-        }
-
-        private static int? TryGetIntCaseInsensitive(JsonElement element, string name)
-        {
-            if (!TryGetPropertyCaseInsensitive(element, name, out var prop))
-                return null;
-
-            if (prop.ValueKind == JsonValueKind.Number && prop.TryGetInt32(out var num))
-                return num;
-
-            if (prop.ValueKind == JsonValueKind.String &&
-                int.TryParse(prop.GetString()?.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed))
-                return parsed;
-
-            return null;
-        }
-
-        private static int? TryGetNestedInt(JsonElement root, params string[] path)
-        {
-            var current = root;
-            for (var i = 0; i < path.Length - 1; i++)
-            {
-                if (!TryGetPropertyCaseInsensitive(current, path[i], out current) ||
-                    current.ValueKind != JsonValueKind.Object)
-                {
-                    return null;
-                }
-            }
-
-            return TryGetIntCaseInsensitive(current, path[^1]);
         }
     }
 }

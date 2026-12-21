@@ -62,15 +62,18 @@ namespace SingularSystem.Services
                     RecipientEmail: null,
                     RecipientName: null,
                     PlanName: null,
-                    Reason: null);
+                    Reason: null,
+                    StateChanged: false);
             }
 
             // Req 6.1: Active ou PastDue → Suspended via núcleo compartilhado (nunca exclui dados do tenant — Req 6.2).
             var decision = _transitionCore.Evaluate(subscription.Status, SubscriptionStatus.Suspended, TransitionTrigger.CheckoutWebhook);
+            var stateChanged = false;
             if (decision.Allowed && decision.NewStatus.HasValue)
             {
                 subscription.Status = decision.NewStatus.Value;
                 subscription.UpdatedAt = DateTime.UtcNow;
+                stateChanged = true;
             }
 
             var reason = checkoutEvent.EventType switch
@@ -88,7 +91,8 @@ namespace SingularSystem.Services
                 RecipientEmail: ownerUser?.Email ?? (string.IsNullOrWhiteSpace(checkoutEvent.BuyerEmail) ? null : checkoutEvent.BuyerEmail),
                 RecipientName: ownerUser?.FullName ?? checkoutEvent.BuyerName,
                 PlanName: subscription.PlanType.ToString(),
-                Reason: reason);
+                Reason: reason,
+                StateChanged: stateChanged);
         }
 
         public async Task<SubscriptionTransitionResult> RenewSubscriptionInTransactionAsync(
@@ -134,9 +138,11 @@ namespace SingularSystem.Services
             subscription.StartDate = now;
             subscription.EndDate = subscription.StartDate.AddMonths(periodMonths);
             var renewDecision = _transitionCore.Evaluate(subscription.Status, SubscriptionStatus.Active, TransitionTrigger.CheckoutWebhook);
+            var renewStateChanged = false;
             if (renewDecision.Allowed && renewDecision.NewStatus.HasValue)
             {
                 subscription.Status = renewDecision.NewStatus.Value;
+                renewStateChanged = true;
             }
             subscription.UpdatedAt = now;
 
@@ -146,7 +152,8 @@ namespace SingularSystem.Services
                 RecipientEmail: ownerUser?.Email ?? checkoutEvent.BuyerEmail,
                 RecipientName: ownerUser?.FullName ?? checkoutEvent.BuyerName,
                 PlanName: subscription.PlanType.ToString(),
-                Reason: "Renovação de assinatura confirmada.");
+                Reason: "Renovação de assinatura confirmada.",
+                StateChanged: renewStateChanged);
         }
 
         public async Task<SubscriptionTransitionResult> MarkPastDueInTransactionAsync(
@@ -158,14 +165,16 @@ namespace SingularSystem.Services
             var (subscription, ownerUser) = await LocateSubscriptionAsync(checkoutEvent, cancellationToken);
             if (subscription is null)
             {
-                return new SubscriptionTransitionResult(false, null, null, null, null, null);
+                return new SubscriptionTransitionResult(false, null, null, null, null, null, StateChanged: false);
             }
 
             var lateDecision = _transitionCore.Evaluate(subscription.Status, SubscriptionStatus.PastDue, TransitionTrigger.CheckoutWebhook);
+            var lateStateChanged = false;
             if (lateDecision.Allowed && lateDecision.NewStatus.HasValue)
             {
                 subscription.Status = lateDecision.NewStatus.Value;
                 subscription.UpdatedAt = DateTime.UtcNow;
+                lateStateChanged = true;
             }
 
             return new SubscriptionTransitionResult(
@@ -174,7 +183,8 @@ namespace SingularSystem.Services
                 RecipientEmail: ownerUser?.Email ?? checkoutEvent.BuyerEmail,
                 RecipientName: ownerUser?.FullName ?? checkoutEvent.BuyerName,
                 PlanName: subscription.PlanType.ToString(),
-                Reason: "Pagamento de assinatura em atraso.");
+                Reason: "Pagamento de assinatura em atraso.",
+                StateChanged: lateStateChanged);
         }
 
         /// <summary>
@@ -198,23 +208,47 @@ namespace SingularSystem.Services
             CancellationToken cancellationToken)
         {
             PlanSubscription? subscription = null;
+            var isGreenn = string.Equals(checkoutEvent.Gateway, GreennGatewayAdapter.CanonicalGatewayName, StringComparison.OrdinalIgnoreCase);
 
-            if (!string.IsNullOrWhiteSpace(checkoutEvent.ExternalOrderId))
+            if (isGreenn)
             {
-                subscription = await _db.PlanSubscriptions
-                    .Where(s => s.ExternalPaymentId == checkoutEvent.ExternalOrderId)
-                    .OrderByDescending(s => s.CreatedAt)
-                    .FirstOrDefaultAsync(cancellationToken);
+                // Greenn (Req 6.3, 6.8, design Componente 6): consulta ExternalSubscriptionId antes de ExternalOrderId
+                // para evitar colisão entre espaços numéricos de sale.id e contract.id.
+                if (!string.IsNullOrWhiteSpace(checkoutEvent.ExternalSubscriptionId))
+                {
+                    subscription = await _db.PlanSubscriptions
+                        .Where(s => s.ExternalPaymentId == checkoutEvent.ExternalSubscriptionId)
+                        .OrderByDescending(s => s.CreatedAt)
+                        .FirstOrDefaultAsync(cancellationToken);
+                }
+
+                if (subscription is null && !string.IsNullOrWhiteSpace(checkoutEvent.ExternalOrderId))
+                {
+                    subscription = await _db.PlanSubscriptions
+                        .Where(s => s.ExternalPaymentId == checkoutEvent.ExternalOrderId)
+                        .OrderByDescending(s => s.CreatedAt)
+                        .FirstOrDefaultAsync(cancellationToken);
+                }
             }
-
-            // Teste grátis: a assinatura criada no trial guarda o subscription_id em ExternalPaymentId;
-            // cobranças futuras chegam com order_id novo mas o mesmo subscription_id.
-            if (subscription is null && !string.IsNullOrWhiteSpace(checkoutEvent.ExternalSubscriptionId))
+            else
             {
-                subscription = await _db.PlanSubscriptions
-                    .Where(s => s.ExternalPaymentId == checkoutEvent.ExternalSubscriptionId)
-                    .OrderByDescending(s => s.CreatedAt)
-                    .FirstOrDefaultAsync(cancellationToken);
+                if (!string.IsNullOrWhiteSpace(checkoutEvent.ExternalOrderId))
+                {
+                    subscription = await _db.PlanSubscriptions
+                        .Where(s => s.ExternalPaymentId == checkoutEvent.ExternalOrderId)
+                        .OrderByDescending(s => s.CreatedAt)
+                        .FirstOrDefaultAsync(cancellationToken);
+                }
+
+                // Teste grátis: a assinatura criada no trial guarda o subscription_id em ExternalPaymentId;
+                // cobranças futuras chegam com order_id novo mas o mesmo subscription_id.
+                if (subscription is null && !string.IsNullOrWhiteSpace(checkoutEvent.ExternalSubscriptionId))
+                {
+                    subscription = await _db.PlanSubscriptions
+                        .Where(s => s.ExternalPaymentId == checkoutEvent.ExternalSubscriptionId)
+                        .OrderByDescending(s => s.CreatedAt)
+                        .FirstOrDefaultAsync(cancellationToken);
+                }
             }
 
             ApplicationUser? owner = null;

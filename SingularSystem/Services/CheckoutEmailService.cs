@@ -198,7 +198,7 @@ namespace SingularSystem.Services
 
         private static RenderedCheckoutEmail RenderBlockedPurchaseSupportAlert(CheckoutEmailDispatchRequest request)
         {
-            // Req 14.4, Property 32: contém APENAS ExternalOrderId, BlockedAtUtc e instrução fixa de devolução na Kiwify;
+            // Req 9.6–9.9, Property 18: contém APENAS ExternalOrderId, BlockedAtUtc e instrução por Gateway;
             // NUNCA inclui CPF, Hash_CPF, nome ou e-mail do comprador.
             var safeOrderId = WebUtility.HtmlEncode(string.IsNullOrWhiteSpace(request.ExternalOrderId) ? "desconhecido" : request.ExternalOrderId.Trim());
             var blockedUtc = request.ActivatedAtUtc.HasValue
@@ -207,6 +207,25 @@ namespace SingularSystem.Services
                     : DateTime.SpecifyKind(request.ActivatedAtUtc.Value.ToUniversalTime(), DateTimeKind.Utc))
                 : DateTime.UtcNow;
             var formattedUtc = blockedUtc.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
+
+            var normalizedGateway = request.Gateway?.Trim() ?? string.Empty;
+            string operationalInstruction;
+            if (string.Equals(normalizedGateway, "Kiwify", StringComparison.OrdinalIgnoreCase))
+            {
+                operationalInstruction =
+                    "acesse a Kiwify em <strong>Vendas → localizar pedido → reembolsar</strong> para devolver o valor ao comprador (ou utilize a liberação administrativa caso a compra deva ser provisionada).";
+            }
+            else if (string.Equals(normalizedGateway, "Greenn", StringComparison.OrdinalIgnoreCase))
+            {
+                operationalInstruction =
+                    $"acesse a Greenn e localize a venda <strong>{safeOrderId}</strong> para reembolsá-la e devolver o valor ao comprador (ou utilize a liberação administrativa caso a compra deva ser provisionada).";
+            }
+            else
+            {
+                var safeGateway = WebUtility.HtmlEncode(string.IsNullOrWhiteSpace(normalizedGateway) ? "desconhecido" : normalizedGateway);
+                operationalInstruction =
+                    $"acesse o painel do gateway <strong>{safeGateway}</strong> e localize o pedido <strong>{safeOrderId}</strong> para reembolsá-lo (ou utilize a liberação administrativa caso a compra deva ser provisionada).";
+            }
 
             var subject = $"Singular System — Compra bloqueada ({safeOrderId})";
 
@@ -217,7 +236,7 @@ namespace SingularSystem.Services
     <li><strong>ExternalOrderId:</strong> {safeOrderId}</li>
     <li><strong>Data e hora do bloqueio (UTC):</strong> {formattedUtc}</li>
 </ul>
-<p><strong>Instrução operacional:</strong> acesse a Kiwify em <strong>Vendas → localizar pedido → reembolsar</strong> para devolver o valor ao comprador (ou utilize a liberação administrativa caso a compra deva ser provisionada).</p>";
+<p><strong>Instrução operacional:</strong> {operationalInstruction}</p>";
 
             return new RenderedCheckoutEmail(subject, EmailLayout.Wrap(subject, innerHtml));
         }
