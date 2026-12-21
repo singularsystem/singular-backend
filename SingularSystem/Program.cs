@@ -277,7 +277,11 @@ builder.Services.Configure<DataProtectionTokenProviderOptions>(options =>
     options.TokenLifespan = TimeSpan.FromHours(Math.Max(1, tokenLifetimeHours));
 });
 builder.Services.AddSingleton<CheckoutPayloadProtector>();
-builder.Services.AddScoped<ICheckoutGatewayAdapter, KiwifyGatewayAdapter>();
+builder.Services.AddScoped<KiwifyGatewayAdapter>();
+builder.Services.AddScoped<GreennGatewayAdapter>();
+builder.Services.AddScoped<ICheckoutGatewayAdapter>(sp => sp.GetRequiredService<KiwifyGatewayAdapter>());
+builder.Services.AddScoped<ICheckoutGatewayAdapter>(sp => sp.GetRequiredService<GreennGatewayAdapter>());
+builder.Services.AddScoped<ICheckoutGatewayAdapterSelector, CheckoutGatewayAdapterSelector>();
 builder.Services.AddScoped<ICheckoutProductPlanResolver, CheckoutProductPlanResolver>();
 builder.Services.AddScoped<ICheckoutAuditTrailService, CheckoutAuditTrailService>();
 builder.Services.AddScoped<ICheckoutEmailService, CheckoutEmailService>();

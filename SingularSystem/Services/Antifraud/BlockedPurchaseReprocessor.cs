@@ -45,7 +45,7 @@ namespace SingularSystem.Services.Antifraud
 
         private readonly AppDbContext _db;
         private readonly ICheckoutAuditTrailService _auditTrail;
-        private readonly ICheckoutGatewayAdapter _adapter;
+        private readonly ICheckoutGatewayAdapterSelector _adapterSelector;
         private readonly IProvisioningService _provisioningService;
         private readonly ILogger<BlockedPurchaseReprocessor> _logger;
         private readonly TimeProvider _timeProvider;
@@ -59,14 +59,14 @@ namespace SingularSystem.Services.Antifraud
         public BlockedPurchaseReprocessor(
             AppDbContext db,
             ICheckoutAuditTrailService auditTrail,
-            ICheckoutGatewayAdapter adapter,
+            ICheckoutGatewayAdapterSelector adapterSelector,
             IProvisioningService provisioningService,
             ILogger<BlockedPurchaseReprocessor>? logger = null,
             TimeProvider? timeProvider = null)
         {
             _db = db ?? throw new ArgumentNullException(nameof(db));
             _auditTrail = auditTrail ?? throw new ArgumentNullException(nameof(auditTrail));
-            _adapter = adapter ?? throw new ArgumentNullException(nameof(adapter));
+            _adapterSelector = adapterSelector ?? throw new ArgumentNullException(nameof(adapterSelector));
             _provisioningService = provisioningService ?? throw new ArgumentNullException(nameof(provisioningService));
             _logger = logger ?? NullLogger<BlockedPurchaseReprocessor>.Instance;
             _timeProvider = timeProvider ?? TimeProvider.System;
@@ -147,11 +147,31 @@ namespace SingularSystem.Services.Antifraud
                             ErrorDiagnostic: PayloadUnavailableMessage);
                     }
 
+                    var adapter = _adapterSelector.TryResolve(auditEvent.Gateway);
+                    if (adapter is null)
+                    {
+                        await RollbackQuietlyAsync(tx);
+                        await _auditTrail.RecordDiagnosticAsync(
+                            category: CategoryBlockReleaseReprocessFailure,
+                            externalOrderId: blocked.ExternalOrderId,
+                            auditEventId: auditEvent.Id,
+                            action: "ReprocessBlockedPurchase",
+                            status: "unknown_gateway",
+                            message: $"Gateway desconhecido '{auditEvent.Gateway}' sem adapter registrado; reprocessamento abortado sem efeitos.",
+                            logLevel: "Warning",
+                            cancellationToken: cancellationToken);
+
+                        return new ReprocessResult(
+                            ReprocessOutcome.Failed,
+                            blocked.ExternalOrderId,
+                            ErrorDiagnostic: "unknown_gateway");
+                    }
+
                     CheckoutEvent checkoutEvent;
                     try
                     {
                         var rawBody = _auditTrail.DecryptPayloadForInternalProcessing(auditEvent);
-                        checkoutEvent = _adapter.Parse(rawBody);
+                        checkoutEvent = adapter.Parse(rawBody);
                     }
                     catch (Exception ex)
                     {

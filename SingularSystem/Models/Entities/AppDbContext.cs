@@ -836,6 +836,9 @@ namespace SingularSystem.Models.Entities
                       .IsUnique();
 
                 // Seed default dos 3 planos comerciais da Singular System (Req 4.9, 4.10).
+                // Mantido intacto sem migração para não gerar DeleteData em produção (Req 8.6, 8.7, 11.2):
+                // os ProductId "kiwify-plan-*" ficam inativos quando Checkout:Kiwify:Enabled for desligado
+                // e nunca resolvem para eventos da Greenn (isolamento por par Gateway + ProductId).
                 entity.HasData(
                     new CheckoutProductPlanMap
                     {

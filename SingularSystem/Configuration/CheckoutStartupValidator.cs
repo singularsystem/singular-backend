@@ -13,6 +13,10 @@ namespace SingularSystem.Configuration
     {
         public const int FailureExitCode = 1;
         public const string WebhookTokenKey = "Checkout:Kiwify:WebhookToken";
+        public const string KiwifyEnabledKey = "Checkout:Kiwify:Enabled";
+        public const string GreennWebhookTokenKey = "Checkout:Greenn:WebhookToken";
+        public const string GreennEnabledKey = "Checkout:Greenn:Enabled";
+        public const string DefaultGatewayKey = "Checkout:DefaultGateway";
         public const string HmacAlgorithmKey = "Checkout:Kiwify:HmacAlgorithm";
         public const string RetryAttemptsKey = "Checkout:Retry:Attempts";
         public const string RetryDelaySecondsKey = "Checkout:Retry:DelaySeconds";
@@ -23,24 +27,47 @@ namespace SingularSystem.Configuration
 
         /// <summary>
         /// Adiciona os erros de validação de checkout ao <see cref="ConfigValidationResult"/> consolidado do Módulo 1.
+        /// Exige o token de cada gateway somente quando ele está habilitado e falha quando ambos estão desligados (Req 8.10–8.12).
         /// </summary>
         public static void AppendErrors(IConfiguration configuration, ConfigValidationResult result)
         {
             ArgumentNullException.ThrowIfNull(configuration);
             ArgumentNullException.ThrowIfNull(result);
 
-            var token = configuration[WebhookTokenKey];
-            if (string.IsNullOrWhiteSpace(token))
+            var kiwifyEnabled = IsGatewayEnabled(configuration, KiwifyEnabledKey);
+            var greennEnabled = IsGatewayEnabled(configuration, GreennEnabledKey);
+
+            if (!kiwifyEnabled && !greennEnabled)
             {
-                result.AddError(WebhookTokenKey, "Variável ausente ou vazia.");
+                result.AddError(
+                    "Checkout:Gateways",
+                    "Ao menos um gateway de checkout (Checkout:Kiwify:Enabled ou Checkout:Greenn:Enabled) deve estar habilitado.");
             }
 
-            var algo = configuration[HmacAlgorithmKey];
-            if (!string.IsNullOrWhiteSpace(algo) &&
-                !string.Equals(algo.Trim(), "SHA1", StringComparison.OrdinalIgnoreCase) &&
-                !string.Equals(algo.Trim(), "SHA256", StringComparison.OrdinalIgnoreCase))
+            if (kiwifyEnabled)
             {
-                result.AddError(HmacAlgorithmKey, "Algoritmo HMAC inválido. Os valores aceitos são 'SHA1' ou 'SHA256'.");
+                var kiwifyToken = configuration[WebhookTokenKey];
+                if (string.IsNullOrWhiteSpace(kiwifyToken))
+                {
+                    result.AddError(WebhookTokenKey, "Variável ausente ou vazia.");
+                }
+
+                var algo = configuration[HmacAlgorithmKey];
+                if (!string.IsNullOrWhiteSpace(algo) &&
+                    !string.Equals(algo.Trim(), "SHA1", StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(algo.Trim(), "SHA256", StringComparison.OrdinalIgnoreCase))
+                {
+                    result.AddError(HmacAlgorithmKey, "Algoritmo HMAC inválido. Os valores aceitos são 'SHA1' ou 'SHA256'.");
+                }
+            }
+
+            if (greennEnabled)
+            {
+                var greennToken = configuration[GreennWebhookTokenKey];
+                if (string.IsNullOrWhiteSpace(greennToken))
+                {
+                    result.AddError(GreennWebhookTokenKey, "Variável ausente ou vazia.");
+                }
             }
 
             ValidateOptionalPositiveInt(configuration, RetryAttemptsKey, result);
@@ -49,6 +76,17 @@ namespace SingularSystem.Configuration
             ValidateOptionalPositiveInt(configuration, EmailRetryInitialDelaySecondsKey, result);
             ValidateOptionalPositiveInt(configuration, AlertWindowSecondsKey, result);
             ValidateOptionalPositiveInt(configuration, TokenLifetimeHoursKey, result);
+        }
+
+        private static bool IsGatewayEnabled(IConfiguration configuration, string key)
+        {
+            var raw = configuration[key];
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                return true;
+            }
+
+            return bool.TryParse(raw.Trim(), out var parsed) ? parsed : true;
         }
 
         public static bool TryValidate(IConfiguration configuration, out string? errorMessage)
