@@ -7,6 +7,7 @@ using SingularSystem.Mappers;
 using SingularSystem.Models;
 using SingularSystem.Models.Entities;
 using SingularSystem.Models.Enums;
+using SingularSystem.Security;
 using SingularSystem.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
@@ -368,11 +369,11 @@ namespace SingularSystem.Controllers
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Erro ao importar usuários por planilha");
+                _logger.LogError("[UsersController] Erro ao importar usuários por planilha: {Error}", LogSanitizer.SanitizeException(ex));
                 return BadRequest(new ApiResponse<object>
                 {
                     Success = false,
-                    Message = $"Ocorreu um erro na importação da planilha. {ex.Message}"
+                    Message = "Ocorreu um erro na importação da planilha."
                 });
             }
         }
@@ -787,11 +788,11 @@ namespace SingularSystem.Controllers
             }
             catch (Exception ex)
             {
-                _logger.LogError($"{ex.Message}");
+                _logger.LogError("[UsersController] Erro no login do usuário: {Error}", LogSanitizer.SanitizeException(ex));
                 return BadRequest(new ApiResponse<object>
                 {
                     Success = false,
-                    Message = $"Ocorreu um erro no login do usuário. {ex.Message}"
+                    Message = "Ocorreu um erro no login do usuário."
                 });
             }
         }
