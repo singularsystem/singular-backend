@@ -38,6 +38,123 @@ namespace SingularSystem.Controllers
 
         }
 
+        internal const long MaxUploadFileSizeBytes = 10 * 1024 * 1024;
+
+        private static readonly Dictionary<string, string> AllowedUploadMimeByExtension = new(StringComparer.OrdinalIgnoreCase)
+        {
+            [".pdf"] = "application/pdf",
+            [".docx"] = "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            [".jpg"] = "image/jpeg",
+            [".jpeg"] = "image/jpeg",
+            [".png"] = "image/png"
+        };
+
+        internal static string SanitizeDisplayFileName(string? rawFileName)
+        {
+            if (string.IsNullOrWhiteSpace(rawFileName))
+            {
+                return "arquivo";
+            }
+
+            var normalized = rawFileName.Replace('\\', '/');
+            var fileName = Path.GetFileName(normalized);
+            var cleaned = new string(fileName.Where(c => !char.IsControl(c)).ToArray()).Trim();
+
+            if (string.IsNullOrWhiteSpace(cleaned) || cleaned == "." || cleaned == "..")
+            {
+                return "arquivo";
+            }
+
+            return cleaned;
+        }
+
+        internal static (bool IsValid, string? ErrorMessage, string SafeFileName, string SafeExtension) ValidateUploadFile(IFormFile? file)
+        {
+            if (file == null || file.Length <= 0)
+            {
+                return (false, "Arquivo vazio não é permitido.", string.Empty, string.Empty);
+            }
+
+            if (file.Length > MaxUploadFileSizeBytes)
+            {
+                return (false, "O arquivo excede o limite máximo permitido de 10 MB.", string.Empty, string.Empty);
+            }
+
+            var safeFileName = SanitizeDisplayFileName(file.FileName);
+            var ext = Path.GetExtension(safeFileName);
+
+            if (string.IsNullOrWhiteSpace(ext) || !AllowedUploadMimeByExtension.TryGetValue(ext, out var expectedMime))
+            {
+                return (false, "Tipo de arquivo não permitido. Formatos aceitos: PDF, DOCX, JPG e PNG.", safeFileName, string.Empty);
+            }
+
+            var contentType = file.ContentType?.Trim() ?? string.Empty;
+            if (string.IsNullOrEmpty(contentType) || !string.Equals(contentType, expectedMime, StringComparison.OrdinalIgnoreCase))
+            {
+                return (false, "O tipo MIME do arquivo não corresponde à extensão permitida.", safeFileName, string.Empty);
+            }
+
+            return (true, null, safeFileName, ext.ToLowerInvariant());
+        }
+
+        internal static string BuildSafeS3Key(Guid? studentId, string safeExtension)
+        {
+            if (string.IsNullOrWhiteSpace(safeExtension) ||
+                !safeExtension.StartsWith('.') ||
+                safeExtension.Contains('/') ||
+                safeExtension.Contains('\\') ||
+                safeExtension.Contains("..") ||
+                !AllowedUploadMimeByExtension.ContainsKey(safeExtension))
+            {
+                throw new ArgumentException("Extensão de arquivo inválida para chave S3.", nameof(safeExtension));
+            }
+
+            var normalizedExt = safeExtension.ToLowerInvariant();
+            return studentId.HasValue
+                ? $"{studentId.Value}/{Guid.NewGuid()}{normalizedExt}"
+                : $"{Guid.NewGuid()}{normalizedExt}";
+        }
+
+        private async Task<(IActionResult? ErrorResult, Student? Student)> AuthorizeStudentAccessAsync(Guid studentId)
+        {
+            if (studentId == Guid.Empty)
+            {
+                return (BadRequest(new ApiResponse<object>
+                {
+                    Success = false,
+                    Message = "StudentID inválido."
+                }), null);
+            }
+
+            var student = await _appDbContext.Students.IgnoreQueryFilters().AsNoTracking()
+                .Include(s => s.School)
+                .FirstOrDefaultAsync(s => s.ID == studentId);
+
+            if (student == null)
+            {
+                return (NotFound(new ApiResponse<object>
+                {
+                    Success = false,
+                    Message = "Estudante não encontrado."
+                }), null);
+            }
+
+            var userManager = HttpContext?.RequestServices?.GetService<Microsoft.AspNetCore.Identity.UserManager<ApplicationUser>>();
+            var user = userManager != null ? await userManager.FindByIdAsync(CurrentUserId) : null;
+            if (user == null)
+            {
+                return (Unauthorized(), null);
+            }
+
+            var roles = await userManager!.GetRolesAsync(user);
+            if (!HasStudentAccess(user, student, roles))
+            {
+                return (StatusCode(StatusCodes.Status403Forbidden, DocumentAccessDenied.Body()), null);
+            }
+
+            return (null, student);
+        }
+
         private string GeneratePreSignedURL(string bucketName, string key, double durationMinutes = 5)
         {
             using var s3Client = S3ClientFactory.CreateClient(_configuration);
@@ -71,24 +188,44 @@ namespace SingularSystem.Controllers
                     });
                 }
 
+                var (authError, _) = await AuthorizeStudentAccessAsync(model.StudentID);
+                if (authError != null)
+                {
+                    return authError;
+                }
+
+                var validatedFiles = new List<(IFormFile File, string SafeFileName, string SafeExtension)>();
+                foreach (var file in model.Files)
+                {
+                    var validation = ValidateUploadFile(file);
+                    if (!validation.IsValid)
+                    {
+                        return BadRequest(new ApiResponse<object>
+                        {
+                            Message = validation.ErrorMessage ?? "Arquivo inválido.",
+                            Success = false
+                        });
+                    }
+
+                    validatedFiles.Add((file, validation.SafeFileName, validation.SafeExtension));
+                }
+
                 using var s3Client = S3ClientFactory.CreateClient(_configuration);
                 var disablePayloadSigning = S3ClientFactory.IsCustomServiceUrl(_configuration);
 
                 var attachments = new List<Models.Entities.Attachment>();
 
-                foreach (var file in model.Files)
+                foreach (var item in validatedFiles)
                 {
-                    if (file.Length == 0) continue;
+                    var fileKey = BuildSafeS3Key(null, item.SafeExtension);
 
-                    var fileKey = $"{Guid.NewGuid()}_{file.FileName}";
-
-                    using var stream = file.OpenReadStream();
+                    using var stream = item.File.OpenReadStream();
                     await s3Client.PutObjectAsync(new PutObjectRequest
                     {
                         BucketName = _bucketName,
                         Key = fileKey,
                         InputStream = stream,
-                        ContentType = string.IsNullOrWhiteSpace(file.ContentType) ? "application/octet-stream" : file.ContentType,
+                        ContentType = item.File.ContentType.Trim(),
                         DisablePayloadSigning = disablePayloadSigning
                     });
 
@@ -97,7 +234,7 @@ namespace SingularSystem.Controllers
                     attachments.Add(new Models.Entities.Attachment
                     {
                         StudentID = model.StudentID,
-                        FileName = file.FileName,
+                        FileName = item.SafeFileName,
                         S3Key = fileKey,
                         S3Bucket = _bucketName,
                         Url = fileUrl
@@ -145,24 +282,44 @@ namespace SingularSystem.Controllers
                     });
                 }
 
+                var (authError, _) = await AuthorizeStudentAccessAsync(model.StudentID);
+                if (authError != null)
+                {
+                    return authError;
+                }
+
+                var validatedFiles = new List<(IFormFile File, string SafeFileName, string SafeExtension)>();
+                foreach (var file in model.Files)
+                {
+                    var validation = ValidateUploadFile(file);
+                    if (!validation.IsValid)
+                    {
+                        return BadRequest(new ApiResponse<object>
+                        {
+                            Message = validation.ErrorMessage ?? "Arquivo inválido.",
+                            Success = false
+                        });
+                    }
+
+                    validatedFiles.Add((file, validation.SafeFileName, validation.SafeExtension));
+                }
+
                 using var s3Client = S3ClientFactory.CreateClient(_configuration);
                 var disablePayloadSigning = S3ClientFactory.IsCustomServiceUrl(_configuration);
 
                 var attachments = new List<Models.Entities.Attachment>();
 
-                foreach (var file in model.Files)
+                foreach (var item in validatedFiles)
                 {
-                    if (file.Length == 0) continue;
+                    var fileKey = BuildSafeS3Key(model.StudentID, item.SafeExtension);
 
-                    var fileKey = $"{model.StudentID}/{Guid.NewGuid()}_{file.FileName}";
-
-                    using var stream = file.OpenReadStream();
+                    using var stream = item.File.OpenReadStream();
                     await s3Client.PutObjectAsync(new PutObjectRequest
                     {
                         BucketName = _bucketName,
                         Key = fileKey,
                         InputStream = stream,
-                        ContentType = string.IsNullOrWhiteSpace(file.ContentType) ? "application/octet-stream" : file.ContentType,
+                        ContentType = item.File.ContentType.Trim(),
                         DisablePayloadSigning = disablePayloadSigning
                     });
 
@@ -171,7 +328,7 @@ namespace SingularSystem.Controllers
                     attachments.Add(new Models.Entities.Attachment
                     {
                         StudentID = model.StudentID,
-                        FileName = file.FileName,
+                        FileName = item.SafeFileName,
                         S3Key = fileKey,
                         S3Bucket = _bucketName,
                         Url = fileUrl
@@ -260,27 +417,10 @@ namespace SingularSystem.Controllers
         {
             try
             {
-                var student = await _appDbContext.Students.IgnoreQueryFilters().AsNoTracking()
-                    .Include(s => s.School)
-                    .FirstOrDefaultAsync(s => s.ID == studentID);
-
-                if (student == null)
+                var (authError, _) = await AuthorizeStudentAccessAsync(studentID);
+                if (authError != null)
                 {
-                    return NotFound(new ApiResponse<object>
-                    {
-                        Success = false,
-                        Message = "Estudante não encontrado."
-                    });
-                }
-
-                var userManager = HttpContext?.RequestServices?.GetService<Microsoft.AspNetCore.Identity.UserManager<ApplicationUser>>();
-                var user = userManager != null ? await userManager.FindByIdAsync(CurrentUserId) : null;
-                if (user == null) return Unauthorized();
-                var roles = await userManager.GetRolesAsync(user);
-
-                if (!HasStudentAccess(user, student, roles))
-                {
-                    return StatusCode(StatusCodes.Status403Forbidden, DocumentAccessDenied.Body());
+                    return authError;
                 }
 
                 var files = await _fileStorageService.GetFilesByStudent(studentID);
@@ -332,7 +472,7 @@ namespace SingularSystem.Controllers
             }
         }
 
-        [Authorize]
+        [Authorize(Policy = "AdminOnly")]
         [HttpGet("{id}")]
         public async Task<IActionResult> GetFile(Guid id)
         {
@@ -379,7 +519,7 @@ namespace SingularSystem.Controllers
             }
         }
 
-        [Authorize]
+        [Authorize(Policy = "AdminOnly")]
         [HttpGet("name={name}")]
         public async Task<IActionResult> GetFile(string name)
         {
@@ -457,6 +597,19 @@ namespace SingularSystem.Controllers
                     });
                 }
 
+                if (attachment.StudentID.HasValue)
+                {
+                    var (authError, _) = await AuthorizeStudentAccessAsync(attachment.StudentID.Value);
+                    if (authError != null)
+                    {
+                        return authError;
+                    }
+                }
+                else if (!User.IsInRole("Admin"))
+                {
+                    return StatusCode(StatusCodes.Status403Forbidden, DocumentAccessDenied.Body());
+                }
+
                 using var s3Client = S3ClientFactory.CreateClient(_configuration);
 
                 var deleteRequest = new DeleteObjectRequest
@@ -488,7 +641,7 @@ namespace SingularSystem.Controllers
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Erro ao salvar arquivo");
+                _logger.LogError(ex, "Erro ao excluir arquivo");
                 return BadRequest(new ApiResponse<object>()
                 {
                     Success = false,
