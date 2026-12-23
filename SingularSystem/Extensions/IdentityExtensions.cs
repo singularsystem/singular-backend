@@ -29,6 +29,7 @@ namespace SingularSystem.Extensions
         {
             services.Configure<IdentityOptions>(options =>
             {
+                options.Password.RequiredLength = 8;
                 options.Password.RequireUppercase = false;
                 options.Password.RequireLowercase = true;
                 options.User.RequireUniqueEmail = true;

@@ -91,11 +91,7 @@ builder.Services.AddHttpClient(NeckSignService.NeckSignHttpClientName, (sp, clie
 builder.Services.AddScoped<NeckSignService>();
 builder.Services.AddScoped<ISignatureService, NeckSignService>();
 builder.Services.Configure<ForwardedHeadersOptions>(options =>
-{
-    options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
-    options.KnownNetworks.Clear();
-    options.KnownProxies.Clear();
-});
+    ForwardedHeadersConfigurator.Configure(options, builder.Configuration));
 
 builder.Services.AddRateLimiter(options =>
 {
