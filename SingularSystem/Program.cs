@@ -341,8 +341,7 @@ app.UseExceptionHandler(errorApp =>
 
         if (feature?.Error != null)
         {
-            var sanitized = LogSanitizer.SanitizeException(feature.Error);
-            app.Logger.LogError(feature.Error, "[GlobalException] Erro em {Path}: {Message}", feature.Path, sanitized);
+            LogSanitizer.LogSanitizedException(app.Logger, feature.Path, feature.Error);
         }
 
         if (context.Response.HasStarted)
