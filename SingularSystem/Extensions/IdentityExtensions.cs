@@ -41,6 +41,18 @@ namespace SingularSystem.Extensions
             return services;
         }
 
+        internal static bool IsSecurityStampValid(ClaimsPrincipal? principal, ApplicationUser? user)
+        {
+            if (user == null || !user.IsActive)
+                return false;
+
+            var tokenStamp = principal?.FindFirstValue(TenantClaimTypes.SecurityStamp);
+            if (string.IsNullOrEmpty(tokenStamp) || string.IsNullOrEmpty(user.SecurityStamp))
+                return false;
+
+            return string.Equals(tokenStamp, user.SecurityStamp, StringComparison.Ordinal);
+        }
+
         public static IServiceCollection AddIdentityAuth(this IServiceCollection services, IConfiguration config)
         {
             var issuer = config["JwtIssuer"];
@@ -96,6 +108,12 @@ namespace SingularSystem.Extensions
                         if (user == null || !user.IsActive)
                         {
                             context.Fail("Usuário desativado");
+                            return;
+                        }
+
+                        if (!IsSecurityStampValid(context.Principal, user))
+                        {
+                            context.Fail("Sessão revogada");
                         }
                     }
                 };
@@ -131,6 +149,8 @@ namespace SingularSystem.Extensions
                     policy.RequireRole("Admin", "Secretary", "Principal", "Coordinator"));
                 options.AddPolicy("AdminOrSchoolAdmin", policy =>
                     policy.RequireRole("Admin", "SchoolAdmin"));
+                options.AddPolicy("AdminOrMunicipalManagerOrSchoolAdmin", policy =>
+                    policy.RequireRole("Admin", "MunicipalManager", "SchoolAdmin"));
                 options.AddPolicy("SchoolAdmin", policy =>
                     policy.RequireRole("SchoolAdmin"));
                 options.AddPolicy("AdminOrAutonomous", policy =>

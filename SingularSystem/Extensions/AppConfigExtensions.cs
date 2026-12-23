@@ -26,7 +26,7 @@ namespace SingularSystem.Extensions
                               .AllowAnyHeader()
                               .AllowAnyMethod()
                               .AllowCredentials()
-                              .WithExposedHeaders("Content-Disposition");
+                              .WithExposedHeaders("Content-Disposition", "Retry-After");
                     }
                 );
                 //options.AddPolicy(name: name,
