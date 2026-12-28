@@ -1,8 +1,11 @@
-﻿using SingularSystem.DTOs.Integrations;
+﻿using System.Security.Cryptography;
+using System.Text;
+using SingularSystem.DTOs.Integrations;
 using SingularSystem.Extensions;
 using SingularSystem.Models;
 using SingularSystem.Models.Entities;
 using SingularSystem.Models.Enums;
+using SingularSystem.Security;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 
@@ -26,6 +29,24 @@ namespace SingularSystem.Controllers
             _logger = logger;
         }
 
+        internal static bool IsApiKeyMatch(string? expectedKey, string? providedKey)
+        {
+            if (string.IsNullOrEmpty(expectedKey) || string.IsNullOrEmpty(providedKey))
+            {
+                return false;
+            }
+
+            var expectedBytes = Encoding.UTF8.GetBytes(expectedKey);
+            var providedBytes = Encoding.UTF8.GetBytes(providedKey);
+
+            if (providedBytes.Length != expectedBytes.Length)
+            {
+                return false;
+            }
+
+            return CryptographicOperations.FixedTimeEquals(providedBytes, expectedBytes);
+        }
+
         private bool ValidateApiKey()
         {
             var expectedKey = _configuration["IntegrationSettings:ApiKey"];
@@ -39,7 +60,7 @@ namespace SingularSystem.Controllers
                 return false;
             }
 
-            return string.Equals(expectedKey, extractedKey.ToString(), StringComparison.Ordinal);
+            return IsApiKeyMatch(expectedKey, extractedKey.ToString());
         }
 
         [HttpGet("activities-summary")]
@@ -471,11 +492,11 @@ namespace SingularSystem.Controllers
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Erro ao obter resumo de atividades para integração: {Message}", ex.Message);
+                _logger.LogError("[Integrations] Erro ao obter resumo de atividades: {Error}", LogSanitizer.SanitizeException(ex));
                 return BadRequest(new ApiResponse<object>
                 {
                     Success = false,
-                    Message = $"Erro ao obter dados de integração: {ex.Message}"
+                    Message = "Erro ao obter dados de integração."
                 });
             }
         }

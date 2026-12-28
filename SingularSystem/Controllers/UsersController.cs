@@ -7,10 +7,12 @@ using SingularSystem.Mappers;
 using SingularSystem.Models;
 using SingularSystem.Models.Entities;
 using SingularSystem.Models.Enums;
+using SingularSystem.Security;
 using SingularSystem.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using NPOI.HSSF.UserModel;
@@ -367,17 +369,17 @@ namespace SingularSystem.Controllers
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Erro ao importar usuários por planilha");
+                _logger.LogError("[UsersController] Erro ao importar usuários por planilha: {Error}", LogSanitizer.SanitizeException(ex));
                 return BadRequest(new ApiResponse<object>
                 {
                     Success = false,
-                    Message = $"Ocorreu um erro na importação da planilha. {ex.Message}"
+                    Message = "Ocorreu um erro na importação da planilha."
                 });
             }
         }
 
         [HttpGet("email-availability")]
-        [AllowAnonymous]
+        [Authorize(Policy = "AdminOrMunicipalManagerOrSchoolAdmin")]
         public async Task<IActionResult> CheckEmailAvailability([FromQuery] string email)
         {
             try
@@ -655,8 +657,47 @@ namespace SingularSystem.Controllers
             }
         }
 
+        private (string Token, DateTime ExpiresAtUtc) GenerateJwtToken(ApplicationUser user, IList<string> roles)
+        {
+            var jwtSecret = _configuration["JWTSecret"];
+            var signInKey = new SymmetricSecurityKey(
+                Encoding.UTF8.GetBytes(jwtSecret!)
+            );
+
+            var claims = new List<Claim>
+            {
+                new Claim(ClaimTypes.NameIdentifier, user.Id),
+                new Claim(TenantClaimTypes.TenantId, user.TenantId ?? string.Empty),
+                new Claim(TenantClaimTypes.SecurityStamp, user.SecurityStamp ?? string.Empty)
+            };
+
+            claims.AddRange(roles.Select(role => new Claim(ClaimTypes.Role, role)));
+
+            var claimsIdentity = new ClaimsIdentity(claims);
+            var expiresAtUtc = DateTime.UtcNow.AddMinutes(120);
+
+            var tokenDescriptor = new SecurityTokenDescriptor
+            {
+                Subject = claimsIdentity,
+                Expires = expiresAtUtc,
+                SigningCredentials = new SigningCredentials(
+                    signInKey,
+                    SecurityAlgorithms.HmacSha256
+                ),
+                Issuer = _configuration["JwtIssuer"],
+                Audience = _configuration["JwtAudience"] ?? _configuration["JWTAudience"],
+            };
+
+            var tokenHandler = new JwtSecurityTokenHandler();
+            var securityToken = tokenHandler.CreateToken(tokenDescriptor);
+            var token = tokenHandler.WriteToken(securityToken);
+
+            return (token, expiresAtUtc);
+        }
+
         [HttpPost("login")]
         [AllowAnonymous]
+        [EnableRateLimiting("login")]
         public async Task<IActionResult> Login([FromBody] LoginRequest model)
         {
             try
@@ -668,7 +709,7 @@ namespace SingularSystem.Controllers
                     return BadRequest(new ApiResponse<object>
                     {
                         Success = false,
-                        Message = "Usuário desativado ou não encontrado"
+                        Message = "Usuário ou senha incorretos"
                     });
                 }
 
@@ -682,36 +723,13 @@ namespace SingularSystem.Controllers
                 {
                     var mustChangePassword = user.MustChangePassword;
                     var roles = await _userManager.GetRolesAsync(user);
-                    var jwtSecret = _configuration["JWTSecret"];
-                    var signInKey = new SymmetricSecurityKey(
-                        Encoding.UTF8.GetBytes(jwtSecret!)
-                    );
 
-                    var claims = new List<Claim>
+                    if (string.IsNullOrEmpty(user.SecurityStamp))
                     {
-                        new Claim(ClaimTypes.NameIdentifier, user.Id),
-                        new Claim(TenantClaimTypes.TenantId, user.TenantId ?? string.Empty)
-                    };
+                        await _userManager.UpdateSecurityStampAsync(user);
+                    }
 
-                    claims.AddRange(roles.Select(role => new Claim(ClaimTypes.Role, role)));
-
-                    ClaimsIdentity claimsIdentity = new ClaimsIdentity(claims);
-
-                    var tokenDescriptor = new SecurityTokenDescriptor
-                    {
-                        Subject = claimsIdentity,
-                        Expires = DateTime.UtcNow.AddMinutes(120),
-                        SigningCredentials = new SigningCredentials(
-                            signInKey,
-                            SecurityAlgorithms.HmacSha256
-                        ),
-                        Issuer = _configuration["JwtIssuer"],
-                        Audience = _configuration["JwtAudience"],
-                    };
-
-                    var tokenHandler = new JwtSecurityTokenHandler();
-                    var securityToken = tokenHandler.CreateToken(tokenDescriptor);
-                    var token = tokenHandler.WriteToken(securityToken);
+                    var (token, expiresAtUtc) = GenerateJwtToken(user, roles);
 
                     await _appDbContext.Logs.AddAsync(new Log
                     {
@@ -738,7 +756,7 @@ namespace SingularSystem.Controllers
                         {
                             ID = user.Id,
                             Token = token,
-                            TokenExpiration = tokenDescriptor.Expires,
+                            TokenExpiration = expiresAtUtc,
                             MustChangePassword = mustChangePassword
                         }
                     });
@@ -770,11 +788,11 @@ namespace SingularSystem.Controllers
             }
             catch (Exception ex)
             {
-                _logger.LogError($"{ex.Message}");
+                _logger.LogError("[UsersController] Erro no login do usuário: {Error}", LogSanitizer.SanitizeException(ex));
                 return BadRequest(new ApiResponse<object>
                 {
                     Success = false,
-                    Message = $"Ocorreu um erro no login do usuário. {ex.Message}"
+                    Message = "Ocorreu um erro no login do usuário."
                 });
             }
         }
@@ -1419,10 +1437,18 @@ namespace SingularSystem.Controllers
                         actionURL: "api/v1/users"
                     );
 
+                    var refreshedRoles = await _userManager.GetRolesAsync(userToUpdate);
+                    var (newToken, newExpiresAtUtc) = GenerateJwtToken(userToUpdate, refreshedRoles);
+
                     return Ok(new ApiResponse<object>
                     {
                         Success = true,
                         Message = "Senha atualizada com sucesso",
+                        Data = new
+                        {
+                            Token = newToken,
+                            TokenExpiration = newExpiresAtUtc
+                        }
                     });
                 }
             }
@@ -1667,9 +1693,20 @@ namespace SingularSystem.Controllers
             });
         }
 
+        [Authorize]
         [HttpPost("logout")]
         public async Task<IActionResult> Logout()
         {
+            var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+            if (!string.IsNullOrEmpty(userId))
+            {
+                var user = await _userManager.FindByIdAsync(userId);
+                if (user != null)
+                {
+                    await _userManager.UpdateSecurityStampAsync(user);
+                }
+            }
+
             await _signInManager.SignOutAsync();
             return Ok(new ApiResponse<object>
             {

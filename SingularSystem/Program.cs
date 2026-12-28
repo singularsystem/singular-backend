@@ -91,14 +91,11 @@ builder.Services.AddHttpClient(NeckSignService.NeckSignHttpClientName, (sp, clie
 builder.Services.AddScoped<NeckSignService>();
 builder.Services.AddScoped<ISignatureService, NeckSignService>();
 builder.Services.Configure<ForwardedHeadersOptions>(options =>
-{
-    options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
-    options.KnownNetworks.Clear();
-    options.KnownProxies.Clear();
-});
+    ForwardedHeadersConfigurator.Configure(options, builder.Configuration));
 
 builder.Services.AddRateLimiter(options =>
 {
+    var rateLimitJsonOptions = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
     options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
     options.OnRejected = async (context, cancellationToken) =>
     {
@@ -117,7 +114,7 @@ builder.Services.AddRateLimiter(options =>
             Success = false,
             Message = "Muitas solicitações. Aguarde antes de tentar novamente."
         };
-        await context.HttpContext.Response.WriteAsync(JsonSerializer.Serialize(payload), cancellationToken);
+        await context.HttpContext.Response.WriteAsync(JsonSerializer.Serialize(payload, rateLimitJsonOptions), cancellationToken);
     };
     options.AddPolicy("public-validation", httpContext =>
     {
@@ -140,6 +137,18 @@ builder.Services.AddRateLimiter(options =>
             {
                 PermitLimit = 20,
                 Window = TimeSpan.FromMinutes(60),
+                QueueLimit = 0
+            });
+    });
+    options.AddPolicy("login", httpContext =>
+    {
+        var remoteIp = httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+        return RateLimitPartition.GetFixedWindowLimiter(
+            remoteIp,
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 20,
+                Window = TimeSpan.FromMinutes(15),
                 QueueLimit = 0
             });
     });
@@ -319,7 +328,6 @@ builder.Services.Configure<RequestLocalizationOptions>(options =>
 var app = builder.Build();
 
 app.UseForwardedHeaders();
-app.UseRateLimiter();
 
 app.ConfigureSwaggerExplorer();
 app.UseHsts();
@@ -333,8 +341,7 @@ app.UseExceptionHandler(errorApp =>
 
         if (feature?.Error != null)
         {
-            var sanitized = LogSanitizer.SanitizeException(feature.Error);
-            app.Logger.LogError(feature.Error, "[GlobalException] Erro em {Path}: {Message}", feature.Path, sanitized);
+            LogSanitizer.LogSanitizedException(app.Logger, feature.Path, feature.Error);
         }
 
         if (context.Response.HasStarted)
@@ -477,8 +484,9 @@ using (var scope = app.Services.CreateScope())
 
 await app.SeedIdentityData();
 
-app.ConfigureCORS(MyAllowSpecificOrigins)
-   .IdentityAuthMiddlewares();
+app.ConfigureCORS(MyAllowSpecificOrigins);
+app.UseRateLimiter();
+app.IdentityAuthMiddlewares();
 
 app.UseMiddleware<TenantResolutionMiddleware>();
 

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Text.RegularExpressions;
+using Microsoft.Extensions.Logging;
 
 namespace SingularSystem.Security
 {
@@ -20,6 +21,7 @@ namespace SingularSystem.Security
             "Cookie",
             "Set-Cookie",
             "X-NeckSign-Signature",
+            "X-Webhook-Token",
             "X-Secret",
             "Token"
         };
@@ -150,6 +152,17 @@ namespace SingularSystem.Security
                 return "[OMITTED]";
 
             return Sanitize(rawValue);
+        }
+
+        /// <summary>
+        /// Registra uma exceção sanitizada sem passar o objeto <see cref="Exception"/> bruto ao logger.
+        /// </summary>
+        internal static void LogSanitizedException(ILogger logger, string? path, Exception exception)
+        {
+            logger.LogError(
+                "[GlobalException] Erro em {Path}: {Details}",
+                path ?? string.Empty,
+                SanitizeException(exception));
         }
     }
 }
