@@ -21,15 +21,15 @@ namespace SingularSystem.Mappers
                 Sex = Helpers.GetEnumValueFromDisplayName<Sex>(model.Sex),
                 DateOfBirth = model.DateOfBirth,
                 Address = model.Address,
-                City = Helpers.NormalizeCity(model.City),
-                State = Helpers.NormalizeState(model.State),
+                City = Helpers.NormalizeCity(model.City ?? string.Empty),
+                State = Helpers.NormalizeState(model.State ?? string.Empty),
                 Serie = Helpers.GetEnumValueFromDisplayName<Serie>(model.Serie),
                 NameOfPersonResponsible = model.NameOfPersonResponsible,
                 MaritalStatusParents = Helpers.GetEnumValueFromDisplayName<MaritalStatus>(model.MaritalStatusParents),
                 SkinColor = Helpers.GetEnumValueFromDisplayName<SkinColor>(model.SkinColor),
-                SUSCard = model.SUSCard == "" ? null : model.SUSCard,
-                RG = model.RG == "" ? null : model.RG,
-                CPF = model.CPF == "" ? null : model.CPF,
+                SUSCard = string.IsNullOrWhiteSpace(model.SUSCard) ? null : model.SUSCard.Trim(),
+                RG = string.IsNullOrWhiteSpace(model.RG) ? null : model.RG.Trim(),
+                CPF = string.IsNullOrWhiteSpace(model.CPF) ? null : model.CPF.Trim(),
                 School = school,
                 SchoolID = school?.ID
             };
@@ -119,24 +119,25 @@ namespace SingularSystem.Mappers
 
         public static void UpdateEntity(
             Student entity,
-            StudentUpdateRequest model, School school
+            StudentUpdateRequest model,
+            School? school
         )
         {
             entity.FullName = model.FullName;
             entity.Sex = Helpers.GetEnumValueFromDisplayName<Sex>(model.Sex);
             entity.DateOfBirth = model.DateOfBirth;
             entity.Address = model.Address;
-            entity.State = Helpers.NormalizeState(model.State);
-            entity.City = Helpers.NormalizeCity(model.City);
+            entity.State = Helpers.NormalizeState(model.State ?? string.Empty);
+            entity.City = Helpers.NormalizeCity(model.City ?? string.Empty);
             entity.School = school;
-            entity.SchoolID = school.ID;
+            entity.SchoolID = school?.ID;
             entity.NameOfPersonResponsible = model.NameOfPersonResponsible;
             entity.MaritalStatusParents = Helpers.GetEnumValueFromDisplayName<MaritalStatus>(model.MaritalStatusParents);
             entity.SkinColor = Helpers.GetEnumValueFromDisplayName<SkinColor>(model.SkinColor);
             entity.Serie = Helpers.GetEnumValueFromDisplayName<Serie>(model.Serie);
-            entity.SUSCard = model.SUSCard == "" ? null : model.SUSCard;
-            entity.RG = model.RG == "" ? null : model.RG;
-            entity.CPF = model.CPF == "" ? null : model.CPF;
+            entity.SUSCard = string.IsNullOrWhiteSpace(model.SUSCard) ? null : model.SUSCard.Trim();
+            entity.RG = string.IsNullOrWhiteSpace(model.RG) ? null : model.RG.Trim();
+            entity.CPF = string.IsNullOrWhiteSpace(model.CPF) ? null : model.CPF.Trim();
             entity.UpdatedAt = DateTime.UtcNow;
         }
     }

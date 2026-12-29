@@ -44,7 +44,7 @@ namespace SingularSystem.Services
             }
             catch (HttpRequestException ex)
             {
-                throw new ApplicationException($"Erro ao consultar municípios no IBGE para a UF {uf}: {ex.Message}", ex);
+                throw new ApplicationException($"Erro ao consultar municÃ­pios no IBGE para a UF {uf}: {ex.Message}", ex);
             }
         }
     }

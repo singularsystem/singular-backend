@@ -1,4 +1,4 @@
-﻿using SingularSystem.Extensions;
+using SingularSystem.Extensions;
 using System.ComponentModel.DataAnnotations;
 using System.Globalization;
 
@@ -13,17 +13,17 @@ namespace SingularSystem.DTOs.Schools
 
         [Display(Name = "Cidade")]
         public string? City { get; set; }
-        public string? State { get; set; } 
+        public string? State { get; set; }
 
         public string? PrincipalID { get; set; }
 
         public string? PrincipalName { get; set; }
 
-        [Display(Name = "Data de Cria��o")]
+        [Display(Name = "Data de Criação")]
         public DateTime? CreatedAt { get; set; }
         public string? LocalCreatedAt => CreatedAt?.ToBrazilianTime().ToString("dd/MM/yyyy HH:mm", new CultureInfo("pt-BR"));
 
-        [Display(Name = "�ltima atualiza��o")]
+        [Display(Name = "Última atualização")]
         public DateTime? UpdatedAt { get; set; }
         public string? LocalUpdatedAt => UpdatedAt?.ToBrazilianTime().ToString("dd/MM/yyyy HH:mm", new CultureInfo("pt-BR"));
 

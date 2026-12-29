@@ -23,6 +23,7 @@ namespace SingularSystem.DTOs.RegularTeachers.EvaluationDocuments
         public bool TeacherSign { get; set; }
         public string SignUrl { get; set; }
         public string Status { get; set; } = string.Empty;
+        public bool IsReadyToSign { get; set; }
 
         [Display(Name = "Data de Criação")]
         public DateTime CreatedAt { get; set; }

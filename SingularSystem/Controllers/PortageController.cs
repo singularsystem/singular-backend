@@ -348,7 +348,9 @@ namespace SingularSystem.Controllers
                     return ValidationProblem();
                 }
 
-                var portage = await _appDbContext.PortageGuides.AsSplitQuery()
+                var portage = await _appDbContext.PortageGuides
+                                                   .Include(p => p.Responses)
+                                                   .AsSplitQuery()
                                                    .FirstOrDefaultAsync(p => p.ID == model.ID);
 
                 if (portage == null)

@@ -1,4 +1,4 @@
-﻿using SingularSystem.Extensions;
+using SingularSystem.Extensions;
 using System.ComponentModel.DataAnnotations;
 using System.Globalization;
 
@@ -40,21 +40,13 @@ namespace SingularSystem.DTOs.Students
 
         public string ReportStatus { get; set; } = string.Empty;
         public string TypeOfDisability { get; set; } = string.Empty;
-        //public Guid? ReportID { get; set; }
-        //public Guid? PsychologistReportID { get; set; }
-        //public Guid? PsychopedagogueReportID { get; set; }
-        //public Guid? SocialWorkerReportID { get; set; }
-        //public Guid? SnapIVQuestionnaireID { get; set; }
-        //public Guid? CarsChildhoodQuestionnaireID { get; set; }
-        //public Guid? NeuropsychopedagogicalQuestionnaireID { get; set; }
         public Guid? MCHATRQuestionnaireID { get; set; }
         public int MCHATRQuestionnaireScore { get; set; } = 0;
-        //public Guid? MCHATRFQuestionnaireID { get; set; }
 
         public DateTime CreatedAt { get; set; }
         public string LocalCreatedAt => CreatedAt.ToBrazilianTime().ToString("dd/MM/yyyy HH:mm", new CultureInfo("pt-BR"));
 
-        [Display(Name = "�ltima atualiza��o")]
+        [Display(Name = "Última atualização")]
         public DateTime? UpdatedAt { get; set; }
         public string? LocalUpdatedAt => UpdatedAt?.ToBrazilianTime().ToString("dd/MM/yyyy HH:mm", new CultureInfo("pt-BR"));
 

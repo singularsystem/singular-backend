@@ -635,7 +635,8 @@ namespace SingularSystem.Controllers
                     }
                 }
 
-                if (string.IsNullOrEmpty(document.SignUrl))
+                if (string.IsNullOrEmpty(document.SignUrl) &&
+                    RegularTeacherDocumentCompleteness.IsCaseStudyComplete(document))
                 {
                     var resultDocCreation = await _zapSignService.CreateDoc(document.ID, "caseStudy");
 

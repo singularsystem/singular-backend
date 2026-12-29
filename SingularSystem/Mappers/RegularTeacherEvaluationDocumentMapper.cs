@@ -3,6 +3,7 @@ using SingularSystem.DTOs.Users;
 using SingularSystem.Extensions;
 using SingularSystem.Models.Entities;
 using SingularSystem.Models.Enums;
+using SingularSystem.Services;
 
 namespace SingularSystem.Mappers
 {
@@ -44,7 +45,8 @@ namespace SingularSystem.Mappers
                 UpdatedAt = entity.UpdatedAt,
                 SignedAt = entity.SignedAt,
                 UnifiedAt = entity.UnifiedAt,
-                Status = status ?? (entity.TeacherSign ? "Completo" : "Incompleto")
+                Status = status ?? (entity.TeacherSign ? "Completo" : "Incompleto"),
+                IsReadyToSign = RegularTeacherDocumentCompleteness.IsCaseStudyComplete(entity)
             };
         }
 
