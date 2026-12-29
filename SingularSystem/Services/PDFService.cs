@@ -88,6 +88,7 @@ public class PDFService : IPDFService
                 .Include(x => x.User)
                 .Include(x => x.Student).ThenInclude(x => x!.School)
                 .Include(x => x.Subjects).ThenInclude(r => r.Responses)
+                .AsSplitQuery()
                 .FirstOrDefaultAsync(x => x.ID == documentId),
 
             "PAEE" => await _appDbContext.Set<PAEE>()
@@ -102,6 +103,7 @@ public class PDFService : IPDFService
                 .Include(s => s.MaterialResourcesAndEquipment)
                 .Include(s => s.CriteriaInEvaluation)
                 .Include(s => s.ResourcesAndStrategies)
+                .AsSplitQuery()
                 .FirstOrDefaultAsync(x => x.ID == documentId),
 
             "Report" => await _appDbContext.Set<Report>()
@@ -125,6 +127,7 @@ public class PDFService : IPDFService
                 .Include(x => x.SocialWorkerReport).ThenInclude(x => x!.HealthConditions)
                 .Include(x => x.SocialWorkerReport).ThenInclude(x => x!.MainSchoolDifficulties)
                 .Include(x => x.SocialWorkerReport).ThenInclude(x => x!.Recommendations)
+                .AsSplitQuery()
                 .FirstOrDefaultAsync(x => x.ID == documentId),
 
             "RegularTeacherEvaluationDocument" => await _appDbContext.Set<RegularTeacherEvaluationDocument>()

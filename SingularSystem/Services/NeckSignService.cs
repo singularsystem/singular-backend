@@ -218,10 +218,15 @@ namespace SingularSystem.Services
 
             var pdfBase64 = Convert.ToBase64String(pdfBytes);
 
-            // Req 2.2: monta o corpo do POST com externalId (GUID), title, webhookUrl, signers e PDF Base64.
+            // Req 2.2: monta o corpo do POST com externalId (GUID na criação; versionado em atualizações
+            // para evitar 400 EXTERNAL_ID_ALREADY_EXISTS após void de envelope anterior).
+            var externalId = entity.UpdatedAt.HasValue
+                ? $"{idDoc}:{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}"
+                : idDoc.ToString();
+
             var requestBody = new NeckSignCreateEnvelopeRequest
             {
-                ExternalId = idDoc.ToString(),
+                ExternalId = externalId,
                 Title = BuildTitle(documentType, entity),
                 WebhookUrl = _webhookUrl,
                 Base64Pdf = pdfBase64,

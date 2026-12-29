@@ -546,7 +546,15 @@ namespace SingularSystem.Controllers
 
                 if (string.IsNullOrEmpty(pei.SignUrl))
                 {
-                    var resultDocCreation = await _zapSignService.CreateDoc(pei.ID, "pei");
+                    bool resultDocCreation = false;
+                    try
+                    {
+                        resultDocCreation = await _zapSignService.CreateDoc(pei.ID, "pei");
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogWarning(ex, "Exceção ao criar documento no ZapSign para o PEI ID {PEIId}.", pei.ID);
+                    }
 
                     if (!resultDocCreation)
                     {
@@ -554,11 +562,11 @@ namespace SingularSystem.Controllers
                         var userSummaryWithoutSign = await _userSummaryFactory.CreateAsync(pei.User);
                         var responseWithoutSign = PEIMapper.ToResponse(pei, userSummaryWithoutSign);
 
-                        return StatusCode(207, new ApiResponse<object>()
+                        return StatusCode(207, new ApiResponse<PEIResponse?>()
                         {
                             Success = true,
                             Message = "PEI retornado com sucesso, mas não foi possível criar o documento para assinatura.",
-                            Data = userSummaryWithoutSign!
+                            Data = responseWithoutSign
                         });
                     }
 

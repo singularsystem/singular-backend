@@ -1,13 +1,17 @@
-﻿using SingularSystem.DTOs;
+﻿using SingularSystem.Domain.Tenancy;
+using SingularSystem.DTOs;
+using SingularSystem.Extensions;
 using SingularSystem.Interfaces;
 using SingularSystem.Mappers;
 using SingularSystem.Models;
 using SingularSystem.Models.Entities;
 using SingularSystem.Models.Enums;
+using SingularSystem.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using System.Globalization;
 using System.Security.Claims;
 
 namespace SingularSystem.Controllers
@@ -51,6 +55,240 @@ namespace SingularSystem.Controllers
             _signedMedia = signedMedia;
             _appDbContext = appDbContext;
             _logger = logger;
+        }
+
+        /// <summary>
+        /// Lista todos os documentos pendentes de assinatura do usuário autenticado
+        /// (sem ocultar documentos anteriores a qualquer data de corte).
+        /// Exclui Estudos de Caso incompletos e PEIs sem disciplinas preenchidas.
+        /// </summary>
+        [HttpGet("pending-signatures")]
+        public async Task<IActionResult> GetPendingSignatures()
+        {
+            var userId = User?.FindFirstValue(ClaimTypes.NameIdentifier);
+            if (string.IsNullOrEmpty(userId))
+            {
+                return Unauthorized();
+            }
+
+            try
+            {
+                var userManager = HttpContext?.RequestServices?.GetService<UserManager<ApplicationUser>>();
+                var tenantContext = HttpContext?.RequestServices?.GetService<ITenantContext>();
+                IList<string> roles = new List<string>();
+                if (userManager != null)
+                {
+                    var user = await userManager.FindByIdAsync(userId);
+                    if (user == null) return Unauthorized();
+                    roles = await userManager.GetRolesAsync(user);
+                }
+
+                bool isPrivate = tenantContext?.IsPrivatePlan == true;
+                string? tenantId = tenantContext?.TenantId;
+                bool isTeacherOrAdmin = roles.Any(r =>
+                    r.Equals("Teacher", StringComparison.OrdinalIgnoreCase) ||
+                    r.Equals("Admin", StringComparison.OrdinalIgnoreCase));
+                bool isPsychologist = roles.Any(r => r.Equals("Psychologist", StringComparison.OrdinalIgnoreCase));
+                bool isPsychopedagogue = roles.Any(r => r.Equals("Psychopedagogue", StringComparison.OrdinalIgnoreCase));
+                bool isSocialWork = roles.Any(r => r.Equals("SocialWork", StringComparison.OrdinalIgnoreCase));
+
+                var items = new List<PendingSignatureItemResponse>();
+
+                if (isTeacherOrAdmin || roles.Count == 0)
+                {
+                    var peis = await _appDbContext.PEIs.AsNoTracking()
+                        .Include(p => p.Student)
+                        .Where(p =>
+                            p.UserID == userId &&
+                            !p.TeacherSign &&
+                            p.DocumentStatus != Status.Complete &&
+                            p.Student != null &&
+                            p.Student.IsActive &&
+                            (!isPrivate || p.Student.TenantId == tenantId) &&
+                            p.Subjects.Any())
+                        .OrderByDescending(p => p.CreatedAt)
+                        .ToListAsync();
+
+                    foreach (var p in peis)
+                    {
+                        items.Add(new PendingSignatureItemResponse
+                        {
+                            DocumentId = p.ID,
+                            DocumentType = "PEI",
+                            DocumentLabel = "PEI",
+                            StudentId = p.StudentID!.Value,
+                            StudentName = p.Student!.FullName,
+                            CreatedAt = p.CreatedAt,
+                            SignUrl = p.SignUrl ?? "",
+                            CanSignNow = !string.IsNullOrWhiteSpace(p.SignUrl),
+                            DetailPath = $"/pei/{p.ID}"
+                        });
+                    }
+
+                    var paees = await _appDbContext.PAEEs.AsNoTracking()
+                        .Include(p => p.Student)
+                        .Where(p =>
+                            p.UserID == userId &&
+                            !p.TeacherSign &&
+                            p.DocumentStatus != Status.Complete &&
+                            p.Student != null &&
+                            p.Student.IsActive &&
+                            (!isPrivate || p.Student.TenantId == tenantId))
+                        .OrderByDescending(p => p.CreatedAt)
+                        .ToListAsync();
+
+                    foreach (var p in paees)
+                    {
+                        items.Add(new PendingSignatureItemResponse
+                        {
+                            DocumentId = p.ID,
+                            DocumentType = "PAEE",
+                            DocumentLabel = "PAEE",
+                            StudentId = p.StudentID!.Value,
+                            StudentName = p.Student!.FullName,
+                            CreatedAt = p.CreatedAt,
+                            SignUrl = p.SignUrl ?? "",
+                            CanSignNow = !string.IsNullOrWhiteSpace(p.SignUrl),
+                            DetailPath = $"/paee/plano/{p.ID}"
+                        });
+                    }
+
+                    var evals = await _appDbContext.RegularTeacherEvaluationDocuments.AsNoTracking()
+                        .Include(e => e.Student)
+                        .Include(e => e.RegularTeacherQuestionnaire)
+                        .Include(e => e.RegularTeacherScreening)
+                        .Where(e =>
+                            e.UserID == userId &&
+                            !e.TeacherSign &&
+                            e.DocumentStatus != Status.Complete &&
+                            e.Student != null &&
+                            e.Student.IsActive &&
+                            (!isPrivate || e.Student.TenantId == tenantId))
+                        .OrderByDescending(e => e.CreatedAt)
+                        .ToListAsync();
+
+                    foreach (var ev in evals)
+                    {
+                        if (!RegularTeacherDocumentCompleteness.IsCaseStudyComplete(ev)) continue;
+
+                        items.Add(new PendingSignatureItemResponse
+                        {
+                            DocumentId = ev.ID,
+                            DocumentType = "RegularTeacherEvaluationDocument",
+                            DocumentLabel = "Estudo de Caso",
+                            StudentId = ev.StudentID!.Value,
+                            StudentName = ev.Student!.FullName,
+                            CreatedAt = ev.CreatedAt,
+                            SignUrl = ev.SignUrl ?? "",
+                            CanSignNow = !string.IsNullOrWhiteSpace(ev.SignUrl),
+                            DetailPath = $"/professor-avaliacao/{ev.ID}"
+                        });
+                    }
+                }
+
+                if (isPsychologist || isPsychopedagogue || isSocialWork)
+                {
+                    var reports = await _appDbContext.Reports.AsNoTracking()
+                        .Include(r => r.Student)
+                        .Include(r => r.PsychologistReport)
+                        .Include(r => r.PsychopedagogueReport)
+                        .Include(r => r.SocialWorkerReport)
+                        .Where(r =>
+                            r.ReportStatus == Status.Complete &&
+                            r.DocumentStatus != Status.Complete &&
+                            !r.SignatureBlocked &&
+                            r.Student != null &&
+                            r.Student.IsActive &&
+                            (!isPrivate || r.Student.TenantId == tenantId))
+                        .OrderByDescending(r => r.CreatedAt)
+                        .ToListAsync();
+
+                    foreach (var r in reports)
+                    {
+                        string? signUrl = null;
+                        bool shouldInclude = false;
+
+                        if (isPsychologist && !r.PsychologistSign &&
+                            string.Equals(r.PsychologistReport?.UserID, userId, StringComparison.OrdinalIgnoreCase))
+                        {
+                            shouldInclude = true;
+                            signUrl = r.PsychologistSignUrl;
+                        }
+                        else if (isPsychopedagogue && !r.PsychopedagogueSign &&
+                            string.Equals(r.PsychopedagogueReport?.UserID, userId, StringComparison.OrdinalIgnoreCase))
+                        {
+                            shouldInclude = true;
+                            signUrl = r.PsychopedagogueSignUrl;
+                        }
+                        else if (isSocialWork && !r.SocialWorkerSign &&
+                            string.Equals(r.SocialWorkerReport?.UserID, userId, StringComparison.OrdinalIgnoreCase))
+                        {
+                            shouldInclude = true;
+                            signUrl = r.SocialWorkerSignUrl;
+                        }
+
+                        if (!shouldInclude) continue;
+
+                        items.Add(new PendingSignatureItemResponse
+                        {
+                            DocumentId = r.ID,
+                            DocumentType = "Report",
+                            DocumentLabel = "Relatório Biopsicossocial",
+                            StudentId = r.StudentID!.Value,
+                            StudentName = r.Student!.FullName,
+                            CreatedAt = r.CreatedAt,
+                            SignUrl = signUrl ?? "",
+                            CanSignNow = !string.IsNullOrWhiteSpace(signUrl),
+                            DetailPath = $"/relatorios/{r.ID}"
+                        });
+                    }
+                }
+
+                items = items.OrderByDescending(i => i.CreatedAt).ToList();
+                var studentsCount = items.Select(i => i.StudentId).Distinct().Count();
+
+                return Ok(new ApiResponse<PendingSignaturesSummaryResponse>
+                {
+                    Success = true,
+                    Message = "Documentos pendentes de assinatura retornados com sucesso.",
+                    Data = new PendingSignaturesSummaryResponse
+                    {
+                        TotalPending = items.Count,
+                        StudentsCount = studentsCount,
+                        Items = items
+                    }
+                });
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Erro ao listar documentos pendentes de assinatura para o usuário {UserId}.", userId);
+                return StatusCode(StatusCodes.Status500InternalServerError, new ApiResponse<object>
+                {
+                    Success = false,
+                    Message = "Ocorreu um erro ao buscar documentos pendentes de assinatura."
+                });
+            }
+        }
+
+        private sealed class PendingSignaturesSummaryResponse
+        {
+            public int TotalPending { get; set; }
+            public int StudentsCount { get; set; }
+            public List<PendingSignatureItemResponse> Items { get; set; } = new();
+        }
+
+        private sealed class PendingSignatureItemResponse
+        {
+            public Guid DocumentId { get; set; }
+            public string DocumentType { get; set; } = "";
+            public string DocumentLabel { get; set; } = "";
+            public Guid StudentId { get; set; }
+            public string StudentName { get; set; } = "";
+            public DateTime CreatedAt { get; set; }
+            public string LocalCreatedAt => CreatedAt.ToBrazilianTime().ToString("dd/MM/yyyy HH:mm", new CultureInfo("pt-BR"));
+            public string SignUrl { get; set; } = "";
+            public bool CanSignNow { get; set; }
+            public string DetailPath { get; set; } = "";
         }
 
         /// <summary>

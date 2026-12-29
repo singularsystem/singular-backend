@@ -388,8 +388,16 @@ namespace SingularSystem.Controllers
                     var doc = documents.FirstOrDefault(d => d.StudentID == student.ID);
                     var hasDoc = doc != null;
                     var isDocSigned = doc != null && (doc.TeacherSign || !string.IsNullOrEmpty(doc.SignedFile) || doc.CreatedAt < cutoffDate);
-                    var hasScreening = screenings.Any(s => s.StudentID == student.ID);
-                    var hasQuestionnaire = questionnaires.Any(q => q.StudentID == student.ID);
+                    var latestScreening = screenings
+                        .Where(s => s.StudentID == student.ID)
+                        .OrderByDescending(s => s.CreatedAt)
+                        .FirstOrDefault();
+                    var latestQuestionnaire = questionnaires
+                        .Where(q => q.StudentID == student.ID)
+                        .OrderByDescending(q => q.CreatedAt)
+                        .FirstOrDefault();
+                    var hasScreening = latestScreening != null;
+                    var hasQuestionnaire = latestQuestionnaire != null;
 
                     string calculatedStatus;
                     if (hasDoc && isDocSigned)
@@ -408,7 +416,7 @@ namespace SingularSystem.Controllers
                     {
                         var s = student;
                         s.School = student.School;
-                        response.Add(RegularTeacherEvaluationDocumentMapper.FromStudent(s, calculatedStatus));
+                        response.Add(RegularTeacherEvaluationDocumentMapper.FromStudent(s, calculatedStatus, latestQuestionnaire, latestScreening));
                     }
                 }
 
@@ -526,8 +534,16 @@ namespace SingularSystem.Controllers
                     var doc = documents.FirstOrDefault(d => d.StudentID == student.ID);
                     var hasDoc = doc != null;
                     var isDocSigned = doc != null && (doc.TeacherSign || !string.IsNullOrEmpty(doc.SignedFile) || doc.CreatedAt < cutoffDate);
-                    var hasScreening = screenings.Any(s => s.StudentID == student.ID);
-                    var hasQuestionnaire = questionnaires.Any(q => q.StudentID == student.ID);
+                    var latestScreening = screenings
+                        .Where(s => s.StudentID == student.ID)
+                        .OrderByDescending(s => s.CreatedAt)
+                        .FirstOrDefault();
+                    var latestQuestionnaire = questionnaires
+                        .Where(q => q.StudentID == student.ID)
+                        .OrderByDescending(q => q.CreatedAt)
+                        .FirstOrDefault();
+                    var hasScreening = latestScreening != null;
+                    var hasQuestionnaire = latestQuestionnaire != null;
 
                     string calculatedStatus;
                     if (hasDoc && isDocSigned)
@@ -546,7 +562,7 @@ namespace SingularSystem.Controllers
                     {
                         var s = student;
                         s.School = student.School;
-                        response.Add(RegularTeacherEvaluationDocumentMapper.FromStudent(s, calculatedStatus));
+                        response.Add(RegularTeacherEvaluationDocumentMapper.FromStudent(s, calculatedStatus, latestQuestionnaire, latestScreening));
                     }
                 }
 

@@ -260,7 +260,7 @@ namespace SingularSystem.Controllers
                     {
                         hasDisability = qs.Any(q => q.TypeOfDisability?.Any(d => {
                             if (d.Disability == TypeOfDisability.None) return false;
-                            if (d.Disability == TypeOfDisability.Intellectual || (int)d.Disability == 1)
+                            if (d.Disability == TypeOfDisability.Intellectual)
                             {
                                 return IsDIPositive(student.ID);
                             }
@@ -348,7 +348,7 @@ namespace SingularSystem.Controllers
                         disabilities = latestQ.TypeOfDisability?
                             .Where(d => d.Disability != TypeOfDisability.None)
                             .Where(d => {
-                                if (d.Disability == TypeOfDisability.Intellectual || (int)d.Disability == 1)
+                                if (d.Disability == TypeOfDisability.Intellectual)
                                 {
                                     return IsDIPositive(student.ID);
                                 }

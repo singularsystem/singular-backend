@@ -194,8 +194,6 @@ namespace SingularSystem.Controllers
                     paee.TenantId = _tenantContext.TenantId;
 
                 await _appDbContext.PAEEs.AddAsync(paee);
-                await _appDbContext.SaveChangesAsync();
-
                 await _appDbContext.Logs.AddAsync(new Log
                 {
                     LogLevel = Models.Enums.LogLevel.Info.ToString(),
@@ -235,14 +233,10 @@ namespace SingularSystem.Controllers
 
                 _logger.LogInformation($"Documento no ZapSign criado com sucesso para o PAEE ID {paee.ID}.");
 
-                var usersInRole = await _userManager.GetUsersInRoleAsync("Teacher");
-                var filteredUser = usersInRole
-                    .FirstOrDefault(u => u.Id == paee?.User?.Id);
-
-                if (filteredUser != null)
+                if (!string.IsNullOrEmpty(paee.UserID))
                 {
                     await _notificationService.CreateNotification(
-                        userId: filteredUser.Id,
+                        userId: paee.UserID,
                         type: TypeNotification.System,
                         title: "Novo PAEE criado!",
                         message: "Um novo PAEE foi criado e já está disponível para assinatura.",
@@ -563,7 +557,15 @@ namespace SingularSystem.Controllers
 
                 if (string.IsNullOrEmpty(paee.SignUrl))
                 {
-                    var resultDocCreation = await _zapSignService.CreateDoc(paee.ID, "paee");
+                    bool resultDocCreation = false;
+                    try
+                    {
+                        resultDocCreation = await _zapSignService.CreateDoc(paee.ID, "paee");
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogWarning(ex, "Exceção ao criar documento no ZapSign para o PAEE ID {PAEEId}.", paee.ID);
+                    }
 
                     if (!resultDocCreation)
                     {
@@ -571,11 +573,35 @@ namespace SingularSystem.Controllers
                         var userSummaryWithoutSign = await _userSummaryFactory.CreateAsync(paee.User);
                         var responseWithoutSign = PAEEMapper.ToResponse(paee, userSummaryWithoutSign);
 
-                        return StatusCode(207, new ApiResponse<object>()
+                        return StatusCode(207, new ApiResponse<PAEEResponse>()
                         {
                             Success = true,
                             Message = "PAEE retornado com sucesso, mas não foi possível criar o documento para assinatura.",
-                            Data = userSummaryWithoutSign!
+                            Data = responseWithoutSign
+                        });
+                    }
+
+                    paee = await _appDbContext.PAEEs.IgnoreQueryFilters()
+                                                    .Include(s => s.Student)
+                                                    .Include(s => s.Student!.School)
+                                                    .Include(s => s.User)
+                                                    .Include(p => p.Portage).ThenInclude(r => r.Responses)
+                                                    .Include(s => s.OrganizationOfCare)
+                                                    .Include(s => s.OtherProfessionals)
+                                                    .Include(s => s.DifferentiatedActivitiesInAEE)
+                                                    .Include(s => s.WorkMethodology)
+                                                    .Include(s => s.MaterialResourcesAndEquipment)
+                                                    .Include(s => s.CriteriaInEvaluation)
+                                                    .Include(s => s.ResourcesAndStrategies)
+                                                    .AsSplitQuery()
+                                                    .FirstOrDefaultAsync(temp => temp.ID == id);
+
+                    if (paee == null)
+                    {
+                        return NotFound(new ApiResponse<object>()
+                        {
+                            Success = false,
+                            Message = $"PAEE com ID {id} não encontrado"
                         });
                     }
                 }
@@ -710,8 +736,6 @@ namespace SingularSystem.Controllers
                 PAEEMapper.UpdateEntity(paee, model);
 
                 _appDbContext.PAEEs.Update(paee);
-                await _appDbContext.SaveChangesAsync();
-
                 await _appDbContext.Logs.AddAsync(new Log
                 {
                     LogLevel = Models.Enums.LogLevel.Info.ToString(),
@@ -755,14 +779,10 @@ namespace SingularSystem.Controllers
 
                 _logger.LogInformation($"Documento no ZapSign criado com sucesso para o PAEE ID {paee.ID}.");
 
-                var usersInRole = await _userManager.GetUsersInRoleAsync("Teacher");
-                var filteredUser = usersInRole
-                    .FirstOrDefault(u => u.Id == paee?.User?.Id);
-
-                if (filteredUser != null)
+                if (!string.IsNullOrEmpty(paee.UserID))
                 {
                     await _notificationService.CreateNotification(
-                        userId: filteredUser.Id,
+                        userId: paee.UserID,
                         type: TypeNotification.System,
                         title: "PAEE atualizado!",
                         message: "Um PAEE foi atualizado e já está disponível para assinatura.",
