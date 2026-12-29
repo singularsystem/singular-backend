@@ -57,7 +57,6 @@ namespace SingularSystem.Controllers
             if (_tenantContext.IsPrivatePlan)
             {
                 query = query.Where(s => s.TenantId == _tenantContext.TenantId);
-                return query;
             }
 
             if (!string.IsNullOrWhiteSpace(searchTerm))
@@ -77,9 +76,9 @@ namespace SingularSystem.Controllers
                 query = query.Where(s => s.City == city || (s.School != null && s.School.City == city));
             }
 
-            if (!string.IsNullOrWhiteSpace(schoolID))
+            if (!string.IsNullOrWhiteSpace(schoolID) && Guid.TryParse(schoolID, out var parsedSchoolId))
             {
-                query = query.Where(s => s.SchoolID == Guid.Parse(schoolID));
+                query = query.Where(s => s.SchoolID == parsedSchoolId);
             }
 
             if (!string.IsNullOrWhiteSpace(serie))
@@ -91,7 +90,7 @@ namespace SingularSystem.Controllers
                 }
             }
 
-            if (!isAdmin)
+            if (!_tenantContext.IsPrivatePlan && !isAdmin)
             {
                 if (roles.Contains("Coordinator"))
                 {
@@ -533,15 +532,23 @@ namespace SingularSystem.Controllers
                 // Security check
                 if (!HasStudentAccess(user, student, roles)) return Forbid();
 
-                var school = await _appDbContext.Schools.FirstOrDefaultAsync(temp => temp.Name == model.SchoolName && temp.City == model.SchoolCity && temp.State == model.SchoolState);
-
-                if (school == null)
+                School? school = null;
+                var informedSchool = !string.IsNullOrWhiteSpace(model.SchoolName);
+                if (!_tenantContext.IsPrivatePlan || informedSchool)
                 {
-                    return NotFound(new ApiResponse<object>()
+                    school = await _appDbContext.Schools.FirstOrDefaultAsync(temp =>
+                        temp.Name == model.SchoolName &&
+                        temp.City == model.SchoolCity &&
+                        temp.State == model.SchoolState);
+
+                    if (school == null)
                     {
-                        Success = false,
-                        Message = $"Escola com Nome {model.SchoolName} na Cidade {model.SchoolCity} não foi encontrada"
-                    });
+                        return NotFound(new ApiResponse<object>()
+                        {
+                            Success = false,
+                            Message = $"Escola \"{model.SchoolName}\" na cidade \"{model.SchoolCity}\" não foi encontrada."
+                        });
+                    }
                 }
 
                 StudentMapper.UpdateEntity(student, model, school);
@@ -572,7 +579,7 @@ namespace SingularSystem.Controllers
                 return Ok(new ApiResponse<object>()
                 {
                     Success = true,
-                    Message = "Estudante atualiado com sucesso",
+                    Message = "Estudante atualizado com sucesso",
                     Data = new
                     {
                         student.ID,
@@ -1045,7 +1052,10 @@ namespace SingularSystem.Controllers
 
             if (string.IsNullOrWhiteSpace(rowData.FullName)) rowErrors.Add("o campo NomeCompleto é obrigatório.");
             if (string.IsNullOrWhiteSpace(rowData.Sex)) rowErrors.Add("o campo Sexo é obrigatório.");
-            if (!TryParseSpreadsheetDate(rowData.DateOfBirth, out _)) rowErrors.Add("o campo DataNascimento é obrigatório e deve estar em formato válido.");
+            if (!TryParseSpreadsheetDate(rowData.DateOfBirth, out var parsedDob) || !parsedDob.HasValue)
+                rowErrors.Add("o campo DataNascimento é obrigatório e deve estar em formato válido.");
+            else if (!SingularSystem.Validation.BrazilianDocumentValidators.IsValidStudentBirthDate(parsedDob.Value))
+                rowErrors.Add("o campo DataNascimento é inválido ou está no futuro.");
             if (string.IsNullOrWhiteSpace(rowData.Address)) rowErrors.Add("o campo Endereco é obrigatório.");
             if (string.IsNullOrWhiteSpace(rowData.City)) rowErrors.Add("o campo Municipio é obrigatório.");
             if (string.IsNullOrWhiteSpace(rowData.SchoolName)) rowErrors.Add("o campo UnidadeEscolar é obrigatório.");
@@ -1054,6 +1064,10 @@ namespace SingularSystem.Controllers
             if (string.IsNullOrWhiteSpace(rowData.NameOfPersonResponsible)) rowErrors.Add("o campo NomeResponsavel é obrigatório.");
             if (string.IsNullOrWhiteSpace(rowData.MaritalStatusParents)) rowErrors.Add("o campo EstadoCivilPais é obrigatório.");
             if (string.IsNullOrWhiteSpace(rowData.SkinColor)) rowErrors.Add("o campo CorPele é obrigatório.");
+            if (!string.IsNullOrWhiteSpace(rowData.CPF) && !SingularSystem.Validation.BrazilianDocumentValidators.IsValidCpf(rowData.CPF))
+                rowErrors.Add("o campo CPF é inválido.");
+            if (!string.IsNullOrWhiteSpace(rowData.SUSCard) && !SingularSystem.Validation.BrazilianDocumentValidators.IsValidSusCard(rowData.SUSCard))
+                rowErrors.Add("o campo CartaoSUS é inválido.");
 
             return rowErrors;
         }

@@ -4,7 +4,7 @@ namespace SingularSystem.DTOs.Users
 {
     public class UserUpdateRequest
     {
-        [Required(ErrorMessage = "O ID do usuario é obrigatório")]
+        [Required(ErrorMessage = "O ID do usuário é obrigatório")]
         public string ID { get; set; }
 
         [Required(ErrorMessage = "O nome completo é obrigatório")]
@@ -24,12 +24,17 @@ namespace SingularSystem.DTOs.Users
         [Display(Name = "Estado")]
         public string? State { get; set; } = string.Empty;
 
-        [Required(ErrorMessage = "O município é obrigatório")]
         [Display(Name = "Município")]
-        public string City { get; set; } = string.Empty;
+        public string? City { get; set; } = string.Empty;
+
+        [Display(Name = "Sexo")]
+        public string? Sex { get; set; }
+
+        [Display(Name = "Data de Nascimento")]
+        public DateTime? DateOfBirth { get; set; }
 
         [Display(Name = "Endereço")]
-        public string Address { get; set; } = string.Empty;
+        public string? Address { get; set; } = string.Empty;
         public string? SchoolID { get; set; }
         public string? CurrentPassword { get; set; }
         public string? NewPassword { get; set; }

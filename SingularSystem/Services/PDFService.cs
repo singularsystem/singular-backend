@@ -140,6 +140,13 @@ public class PDFService : IPDFService
 
         if (document is null) throw new KeyNotFoundException("Documento não encontrado.");
 
+        if (document is RegularTeacherEvaluationDocument evalDoc &&
+            !RegularTeacherDocumentCompleteness.IsCaseStudyComplete(evalDoc))
+        {
+            throw new IncompleteDocumentException(
+                "O Estudo de Caso está incompleto e não pode ser impresso ou exportado. Preencha todas as perguntas obrigatórias do Questionário e da Triagem.");
+        }
+
         var generator = _generators.FirstOrDefault(g => g.Discriminator == docType);
         if (generator is null) throw new NotSupportedException($"Sem generator para '{docType}'.");
 

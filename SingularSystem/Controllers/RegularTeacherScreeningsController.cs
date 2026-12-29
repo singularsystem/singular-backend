@@ -132,6 +132,17 @@ namespace SingularSystem.Controllers
                 return ValidationProblem();
             }
 
+            var missingFields = RegularTeacherDocumentCompleteness.GetMissingScreeningFields(model);
+            if (missingFields.Count > 0)
+            {
+                return BadRequest(new ApiResponse<object>
+                {
+                    Success = false,
+                    Message = $"Preencha todas as perguntas obrigatórias da triagem antes de salvar (faltam {missingFields.Count}).",
+                    Data = missingFields
+                });
+            }
+
             using var transaction = await _appDbContext.Database.BeginTransactionAsync();
 
             try
@@ -487,6 +498,17 @@ namespace SingularSystem.Controllers
             if (!ModelState.IsValid)
             {
                 return ValidationProblem();
+            }
+
+            var missingFields = RegularTeacherDocumentCompleteness.GetMissingScreeningFields(model);
+            if (missingFields.Count > 0)
+            {
+                return BadRequest(new ApiResponse<object>
+                {
+                    Success = false,
+                    Message = $"Preencha todas as perguntas obrigatórias da triagem antes de salvar (faltam {missingFields.Count}).",
+                    Data = missingFields
+                });
             }
 
             using var transaction = await _appDbContext.Database.BeginTransactionAsync();

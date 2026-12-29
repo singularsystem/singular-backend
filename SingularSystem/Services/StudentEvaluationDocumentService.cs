@@ -36,6 +36,10 @@ namespace SingularSystem.Services
             if (screening.StudentID != questionnaire.StudentID)
                 return null;
 
+            if (!RegularTeacherDocumentCompleteness.IsScreeningComplete(screening) ||
+                !RegularTeacherDocumentCompleteness.IsQuestionnaireComplete(questionnaire))
+                return null;
+
             var alreadyUsed = await _appDbContext.RegularTeacherEvaluationDocuments.AnyAsync(x =>
                 x.RegularTeacherScreeningID == screeningId ||
                 x.RegularTeacherQuestionnaireID == questionnaireId);
