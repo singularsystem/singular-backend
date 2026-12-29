@@ -30,24 +30,30 @@ namespace SingularSystem.Interfaces
 
         public IReadOnlyDictionary<string, PortageQuestion> LoadBank(AgeRange ageRange)
         {
-            var data = LoadAll();
-
-            var display = ageRange.GetDisplayName();
-            if (string.IsNullOrWhiteSpace(display))
-                return new Dictionary<string, PortageQuestion>();
-
-            if (!data.TryGetValue(display, out var list) || list == null || list.Count == 0)
-                return new Dictionary<string, PortageQuestion>();
-
-            var dict = new Dictionary<string, PortageQuestion>(StringComparer.OrdinalIgnoreCase);
-
-            for (var i = 0; i < list.Count; i++)
+            var bankCacheKey = $"{CacheKey}_{ageRange}";
+            return _cache.GetOrCreate(bankCacheKey, entry =>
             {
-                var key = (i + 1).ToString();
-                dict[key] = list[i];
-            }
+                entry.SlidingExpiration = TimeSpan.FromHours(6);
 
-            return dict;
+                var data = LoadAll();
+
+                var display = ageRange.GetDisplayName();
+                if (string.IsNullOrWhiteSpace(display))
+                    return (IReadOnlyDictionary<string, PortageQuestion>)new Dictionary<string, PortageQuestion>();
+
+                if (!data.TryGetValue(display, out var list) || list == null || list.Count == 0)
+                    return new Dictionary<string, PortageQuestion>();
+
+                var dict = new Dictionary<string, PortageQuestion>(StringComparer.OrdinalIgnoreCase);
+
+                for (var i = 0; i < list.Count; i++)
+                {
+                    var key = (i + 1).ToString();
+                    dict[key] = list[i];
+                }
+
+                return dict;
+            })!;
         }
 
         public string? GetSuggestion(AgeRange ageRange, string key, PlanResponse response)

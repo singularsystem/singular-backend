@@ -25,6 +25,14 @@ namespace SingularSystem.DTOs.RegularTeachers.EvaluationDocuments
         public string Status { get; set; } = string.Empty;
         public bool IsReadyToSign { get; set; }
 
+        public bool HasQuestionnaire { get; set; }
+        public Guid? QuestionnaireId { get; set; }
+        public bool IsQuestionnaireComplete { get; set; }
+
+        public bool HasScreening { get; set; }
+        public Guid? ScreeningId { get; set; }
+        public bool IsScreeningComplete { get; set; }
+
         [Display(Name = "Data de Criação")]
         public DateTime CreatedAt { get; set; }
         public string LocalCreatedAt => CreatedAt.ToBrazilianTime().ToString("dd/MM/yyyy HH:mm", new CultureInfo("pt-BR"));

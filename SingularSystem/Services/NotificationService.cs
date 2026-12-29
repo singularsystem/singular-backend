@@ -56,11 +56,30 @@ namespace SingularSystem.Services
             try
             {
                 var admins = await _userManager.GetUsersInRoleAsync("admin");
+                if (admins.Count == 0) return;
 
-                foreach (var admin in admins)
+                var notifications = admins.Select(admin => new Notification()
                 {
-                    await CreateNotification(admin.Id, type, title, message, actionURL);
-                }
+                    UserID = admin.Id,
+                    Type = type,
+                    Title = title,
+                    Message = message,
+                    ActionURL = actionURL
+                }).ToList();
+
+                await _appDbContext.Notifications.AddRangeAsync(notifications);
+                await _appDbContext.SaveChangesAsync();
+
+                var sendTasks = admins.Select(admin =>
+                    _hubContext.Clients.User(admin.Id.ToString()).SendAsync("ReceiveNotification", new
+                    {
+                        userId = admin.Id,
+                        title,
+                        message,
+                        actionURL
+                    })
+                );
+                await Task.WhenAll(sendTasks);
             }
             catch (Exception ex)
             {

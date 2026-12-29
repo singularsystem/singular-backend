@@ -4,6 +4,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Amazon.S3;
 using Amazon.S3.Model;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 
@@ -11,14 +12,17 @@ namespace SingularSystem.Services;
 
 public class S3IssuerLogoStore : IIssuerLogoStore
 {
+    private const string CacheKeyPrefix = "issuer_logo_bytes:";
     private readonly IConfiguration _configuration;
     private readonly ILogger<S3IssuerLogoStore> _logger;
+    private readonly IMemoryCache? _cache;
     private readonly string _bucketName;
 
-    public S3IssuerLogoStore(IConfiguration configuration, ILogger<S3IssuerLogoStore> logger)
+    public S3IssuerLogoStore(IConfiguration configuration, ILogger<S3IssuerLogoStore> logger, IMemoryCache? cache = null)
     {
         _configuration = configuration;
         _logger = logger;
+        _cache = cache;
         _bucketName = configuration["S3BucketName"] ?? "singular-system";
     }
 
@@ -40,6 +44,10 @@ public class S3IssuerLogoStore : IIssuerLogoStore
         };
 
         await client.PutObjectAsync(putRequest, ct);
+        _cache?.Set(CacheKeyPrefix + objectKey, logo.Data, new MemoryCacheEntryOptions
+        {
+            SlidingExpiration = TimeSpan.FromMinutes(5)
+        });
         return objectKey;
     }
 
@@ -48,6 +56,12 @@ public class S3IssuerLogoStore : IIssuerLogoStore
         if (string.IsNullOrWhiteSpace(objectKey))
         {
             return null;
+        }
+
+        var cacheKey = CacheKeyPrefix + objectKey;
+        if (_cache != null && _cache.TryGetValue(cacheKey, out byte[]? cachedBytes) && cachedBytes != null)
+        {
+            return cachedBytes;
         }
 
         try
@@ -62,7 +76,12 @@ public class S3IssuerLogoStore : IIssuerLogoStore
             using var response = await client.GetObjectAsync(getRequest, ct);
             using var ms = new MemoryStream();
             await response.ResponseStream.CopyToAsync(ms, ct);
-            return ms.ToArray();
+            var bytes = ms.ToArray();
+            _cache?.Set(cacheKey, bytes, new MemoryCacheEntryOptions
+            {
+                SlidingExpiration = TimeSpan.FromMinutes(5)
+            });
+            return bytes;
         }
         catch (Exception ex)
         {
