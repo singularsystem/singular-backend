@@ -61,5 +61,11 @@ namespace SingularSystem.DTOs.Students
         [OptionalValidCpf]
         [Display(Name = "Número do CPF")]
         public string? CPF { get; set; } = string.Empty;
+
+        [Display(Name = "Deficiências")]
+        public List<string>? TypeOfDisability { get; set; }
+
+        [Display(Name = "Transtornos")]
+        public List<string>? TypeOfDisorder { get; set; }
     }
 }

@@ -51,6 +51,8 @@ namespace SingularSystem.Controllers
             var isAdmin = roles.Contains("Admin");
 
             var query = _appDbContext.Students.Include(s => s.School)
+                                              .Include(s => s.Disabilities)
+                                              .Include(s => s.Disorders)
                                               .AsNoTracking()
                                               .AsSplitQuery();
 
@@ -397,6 +399,8 @@ namespace SingularSystem.Controllers
                 var roles = await _userManager.GetRolesAsync(user);
 
                 var student = await _appDbContext.Students.Include(s => s.School)
+                                                          .Include(s => s.Disabilities)
+                                                          .Include(s => s.Disorders)
                                                           .AsSplitQuery()
                                                           .FirstOrDefaultAsync(temp => temp.ID == id);
 
@@ -451,20 +455,11 @@ namespace SingularSystem.Controllers
 
                 var roles = await _userManager.GetRolesAsync(user);
 
-                var studentData = await _appDbContext.Students.AsNoTracking()
-                                    .Where(s => s.ID == id)
-                                    .Select(s => new
-                                    {
-                                        Student = s,
-                                        School = s.School,
-                                        Documents = s.BaseDocuments
-                                            .OrderByDescending(d => d.CreatedAt)
-                                            .Select(d => StudentMapper.ToDocumentResponse(d))
-                                            .ToList()
-                                    })
-                                    .FirstOrDefaultAsync();
+                var student = await _appDbContext.Students.AsNoTracking()
+                                    .Include(s => s.School)
+                                    .FirstOrDefaultAsync(s => s.ID == id);
 
-                if (studentData == null)
+                if (student == null)
                 {
                     return NotFound(new ApiResponse<object>()
                     {
@@ -474,7 +469,7 @@ namespace SingularSystem.Controllers
                 }
 
                 // Security check
-                if (!HasStudentAccess(user, studentData.Student, roles))
+                if (!HasStudentAccess(user, student, roles))
                 {
                     return StatusCode(403, new ApiResponse<object>
                     {
@@ -483,11 +478,54 @@ namespace SingularSystem.Controllers
                     });
                 }
 
+                var rawDocs = await _appDbContext.BaseDocuments.AsNoTracking()
+                    .Where(d => d.StudentID == id)
+                    .OrderByDescending(d => d.CreatedAt)
+                    .ToListAsync();
+
+                var peiIds = rawDocs.OfType<PEI>().Select(p => p.ID).ToList();
+                var peiWithSubjects = peiIds.Count > 0
+                    ? (await _appDbContext.PEIs.AsNoTracking()
+                        .Where(p => peiIds.Contains(p.ID) && p.Subjects.Any())
+                        .Select(p => p.ID)
+                        .ToListAsync()).ToHashSet()
+                    : new HashSet<Guid>();
+
+                var evalIds = rawDocs.OfType<RegularTeacherEvaluationDocument>().Select(e => e.ID).ToList();
+                var completeEvals = new HashSet<Guid>();
+                if (evalIds.Count > 0)
+                {
+                    var evalEntities = await _appDbContext.RegularTeacherEvaluationDocuments.AsNoTracking()
+                        .Include(e => e.RegularTeacherQuestionnaire)
+                        .Include(e => e.RegularTeacherScreening)
+                        .Where(e => evalIds.Contains(e.ID))
+                        .ToListAsync();
+
+                    foreach (var ev in evalEntities)
+                    {
+                        if (Services.RegularTeacherDocumentCompleteness.IsCaseStudyComplete(ev))
+                        {
+                            completeEvals.Add(ev.ID);
+                        }
+                    }
+                }
+
+                var documents = rawDocs.Select(d =>
+                {
+                    var isReady = d switch
+                    {
+                        PEI pei => peiWithSubjects.Contains(pei.ID),
+                        RegularTeacherEvaluationDocument eval => completeEvals.Contains(eval.ID),
+                        _ => true
+                    };
+                    return StudentMapper.ToDocumentResponse(d, CurrentUserId, roles, isReady);
+                }).ToList();
+
                 return Ok(new ApiResponse<List<StudentDocumentResponse>>()
                 {
                     Success = true,
                     Message = "Estudante retornado com sucesso",
-                    Data = studentData.Documents
+                    Data = documents
                 });
 
             }
@@ -518,7 +556,12 @@ namespace SingularSystem.Controllers
 
                 var roles = await _userManager.GetRolesAsync(user);
 
-                var student = await _appDbContext.Students.Include(s => s.School).FirstOrDefaultAsync(temp => temp.ID == model.ID);
+                var student = await _appDbContext.Students
+                    .Include(s => s.School)
+                    .Include(s => s.Disabilities)
+                    .Include(s => s.Disorders)
+                    .AsSplitQuery()
+                    .FirstOrDefaultAsync(temp => temp.ID == model.ID);
 
                 if (student == null)
                 {
@@ -549,6 +592,15 @@ namespace SingularSystem.Controllers
                             Message = $"Escola \"{model.SchoolName}\" na cidade \"{model.SchoolCity}\" não foi encontrada."
                         });
                     }
+                }
+
+                if (model.TypeOfDisability != null)
+                {
+                    _appDbContext.Student_TypeOfDisabilities.RemoveRange(student.Disabilities);
+                }
+                if (model.TypeOfDisorder != null)
+                {
+                    _appDbContext.Student_TypeOfDisorders.RemoveRange(student.Disorders);
                 }
 
                 StudentMapper.UpdateEntity(student, model, school);

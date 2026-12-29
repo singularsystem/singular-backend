@@ -46,12 +46,21 @@ namespace SingularSystem.Mappers
                 SignedAt = entity.SignedAt,
                 UnifiedAt = entity.UnifiedAt,
                 Status = status ?? (entity.TeacherSign ? "Completo" : "Incompleto"),
-                IsReadyToSign = RegularTeacherDocumentCompleteness.IsCaseStudyComplete(entity)
+                IsReadyToSign = RegularTeacherDocumentCompleteness.IsCaseStudyComplete(entity),
+                HasQuestionnaire = entity.RegularTeacherQuestionnaire != null,
+                QuestionnaireId = entity.RegularTeacherQuestionnaire?.ID,
+                IsQuestionnaireComplete = RegularTeacherDocumentCompleteness.IsQuestionnaireComplete(entity.RegularTeacherQuestionnaire),
+                HasScreening = entity.RegularTeacherScreening != null,
+                ScreeningId = entity.RegularTeacherScreening?.ID,
+                IsScreeningComplete = RegularTeacherDocumentCompleteness.IsScreeningComplete(entity.RegularTeacherScreening)
             };
         }
 
         public static RegularTeacherEvaluationDocumentResponse FromStudent(
-            Student student, string status
+            Student student,
+            string status,
+            RegularTeacherQuestionnaire? questionnaire = null,
+            RegularTeacherScreening? screening = null
         )
         {
             return new RegularTeacherEvaluationDocumentResponse
@@ -62,6 +71,12 @@ namespace SingularSystem.Mappers
                 DocumentStatus = "Pendente",
                 SignUrl = "",
                 CreatedAt = student.CreatedAt,
+                HasQuestionnaire = questionnaire != null,
+                QuestionnaireId = questionnaire?.ID,
+                IsQuestionnaireComplete = RegularTeacherDocumentCompleteness.IsQuestionnaireComplete(questionnaire),
+                HasScreening = screening != null,
+                ScreeningId = screening?.ID,
+                IsScreeningComplete = RegularTeacherDocumentCompleteness.IsScreeningComplete(screening),
             };
         }
     }

@@ -58,9 +58,13 @@ namespace SingularSystem.Models.Entities
         public Student()
         {
             BaseDocuments = new HashSet<BaseDocument>();
+            Disabilities = new HashSet<Student_TypeOfDisability>();
+            Disorders = new HashSet<Student_TypeOfDisorder>();
         }
 
         public ICollection<BaseDocument> BaseDocuments { get; set; }
+        public ICollection<Student_TypeOfDisability> Disabilities { get; set; }
+        public ICollection<Student_TypeOfDisorder> Disorders { get; set; }
         
         public bool IsActive { get; set; } = true;
         public DateTime? DeactivatedAt { get; set; }

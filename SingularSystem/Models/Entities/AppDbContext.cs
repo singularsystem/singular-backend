@@ -43,6 +43,8 @@ namespace SingularSystem.Models.Entities
         }
 
         public DbSet<Student> Students { get; set; }
+        public DbSet<Student_TypeOfDisability> Student_TypeOfDisabilities { get; set; }
+        public DbSet<Student_TypeOfDisorder> Student_TypeOfDisorders { get; set; }
         public DbSet<School> Schools { get; set; }
         public DbSet<Log> Logs { get; set; }
         public DbSet<Notification> Notifications { get; set; }
@@ -281,6 +283,28 @@ namespace SingularSystem.Models.Entities
                     .IsRequired(false);
 
                 entity.HasIndex(s => s.IsActive);
+            });
+
+            modelBuilder.Entity<Student_TypeOfDisability>(entity =>
+            {
+                entity.ToTable("Student_TypeOfDisabilities");
+                entity.HasQueryFilter(e => e.Student.IsActive);
+                entity.HasOne(e => e.Student)
+                      .WithMany(s => s.Disabilities)
+                      .HasForeignKey(e => e.StudentID)
+                      .OnDelete(DeleteBehavior.Cascade);
+                entity.HasIndex(x => new { x.StudentID, x.Disability }).IsUnique();
+            });
+
+            modelBuilder.Entity<Student_TypeOfDisorder>(entity =>
+            {
+                entity.ToTable("Student_TypeOfDisorders");
+                entity.HasQueryFilter(e => e.Student.IsActive);
+                entity.HasOne(e => e.Student)
+                      .WithMany(s => s.Disorders)
+                      .HasForeignKey(e => e.StudentID)
+                      .OnDelete(DeleteBehavior.Cascade);
+                entity.HasIndex(x => new { x.StudentID, x.Disorder }).IsUnique();
             });
             #endregion
 

@@ -1680,6 +1680,46 @@ namespace SingularSystem.Migrations
                     b.ToTable("Students");
                 });
 
+            modelBuilder.Entity("SingularSystem.Models.Entities.Student_TypeOfDisability", b =>
+                {
+                    b.Property<Guid>("ID")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int>("Disability")
+                        .HasColumnType("int");
+
+                    b.Property<Guid>("StudentID")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.HasKey("ID");
+
+                    b.HasIndex("StudentID", "Disability")
+                        .IsUnique();
+
+                    b.ToTable("Student_TypeOfDisabilities", (string)null);
+                });
+
+            modelBuilder.Entity("SingularSystem.Models.Entities.Student_TypeOfDisorder", b =>
+                {
+                    b.Property<Guid>("ID")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int>("Disorder")
+                        .HasColumnType("int");
+
+                    b.Property<Guid>("StudentID")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.HasKey("ID");
+
+                    b.HasIndex("StudentID", "Disorder")
+                        .IsUnique();
+
+                    b.ToTable("Student_TypeOfDisorders", (string)null);
+                });
+
             modelBuilder.Entity("SingularSystem.Models.Entities.TenantProfessionalConfig", b =>
                 {
                     b.Property<Guid>("Id")
@@ -3680,6 +3720,28 @@ namespace SingularSystem.Migrations
                     b.Navigation("School");
                 });
 
+            modelBuilder.Entity("SingularSystem.Models.Entities.Student_TypeOfDisability", b =>
+                {
+                    b.HasOne("SingularSystem.Models.Entities.Student", "Student")
+                        .WithMany("Disabilities")
+                        .HasForeignKey("StudentID")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Student");
+                });
+
+            modelBuilder.Entity("SingularSystem.Models.Entities.Student_TypeOfDisorder", b =>
+                {
+                    b.HasOne("SingularSystem.Models.Entities.Student", "Student")
+                        .WithMany("Disorders")
+                        .HasForeignKey("StudentID")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Student");
+                });
+
             modelBuilder.Entity("SingularSystem.Models.Entities.UserTermAcceptance", b =>
                 {
                     b.HasOne("SingularSystem.Models.Entities.Term", "Term")
@@ -3958,6 +4020,10 @@ namespace SingularSystem.Migrations
             modelBuilder.Entity("SingularSystem.Models.Entities.Student", b =>
                 {
                     b.Navigation("BaseDocuments");
+
+                    b.Navigation("Disabilities");
+
+                    b.Navigation("Disorders");
                 });
 
             modelBuilder.Entity("SingularSystem.Models.Entities.Term", b =>

@@ -63,7 +63,7 @@ namespace SingularSystem.Controllers
                 var access = _dashboardPolicy.Resolve(_tenantContext);
                 filter = DashboardFilterScope.Apply(filter, access);
 
-                var referenceDate = DateTime.Now;
+                var referenceDate = DateTime.UtcNow;
                 int? targetYear = filter.Year;
                 int? targetMonth = filter.Month;
 
@@ -75,9 +75,9 @@ namespace SingularSystem.Controllers
                     }
                     else
                     {
-                        if (targetYear.Value == DateTime.Now.Year)
+                        if (targetYear.Value == DateTime.UtcNow.Year)
                         {
-                            referenceDate = DateTime.Now;
+                            referenceDate = DateTime.UtcNow;
                         }
                         else
                         {
@@ -87,11 +87,11 @@ namespace SingularSystem.Controllers
                 }
                 else if (targetMonth.HasValue)
                 {
-                    targetYear = DateTime.Now.Year;
+                    targetYear = DateTime.UtcNow.Year;
                     referenceDate = new DateTime(targetYear.Value, targetMonth.Value, 1).AddMonths(1).AddTicks(-1);
                 }
 
-                var currentYear = targetYear ?? DateTime.Now.Year;
+                var currentYear = targetYear ?? DateTime.UtcNow.Year;
                 var fullMonths = Enumerable.Range(1, 12)
                            .Select(m => new DateTime(1, m, 1).ToString("MMMM", new CultureInfo("pt-BR")))
                            .ToList();
@@ -99,7 +99,13 @@ namespace SingularSystem.Controllers
                 var schools = access.IncludeGeographicFields
                     ? await _appDbContext.Schools.ToListAsync()
                     : new List<School>();
-                var students = await _appDbContext.Students.Include(s => s.School).Where(s => s.IsActive).ToListAsync();
+                var students = await _appDbContext.Students
+                    .Include(s => s.School)
+                    .Include(s => s.Disabilities)
+                    .Include(s => s.Disorders)
+                    .AsSplitQuery()
+                    .Where(s => s.IsActive)
+                    .ToListAsync();
                 var reports = access.IncludeReportFields
                     ? await _appDbContext.Reports
                         .AsSplitQuery()
@@ -325,7 +331,7 @@ namespace SingularSystem.Controllers
                 }
                 else
                 {
-                    studentsLastMonthCount = students.Count(s => s.CreatedAt.Year == DateTime.Now.Year && s.CreatedAt.Month == DateTime.Now.Month);
+                    studentsLastMonthCount = students.Count(s => s.CreatedAt.Year == DateTime.UtcNow.Year && s.CreatedAt.Month == DateTime.UtcNow.Month);
                 }
 
                 var femaleStudents = students.Where(s => s.Sex == Sex.Female).Count();
@@ -432,12 +438,12 @@ namespace SingularSystem.Controllers
                 var studentsWithDisabilityIds = new HashSet<Guid>();
                 foreach (var student in students)
                 {
-                    bool hasDisability = false;
-                    if (questionnairesByStudent.TryGetValue(student.ID, out var qs))
+                    bool hasDisability = student.Disabilities?.Any(d => d.Disability != TypeOfDisability.None) == true;
+                    if (!hasDisability && questionnairesByStudent.TryGetValue(student.ID, out var qs))
                     {
                         hasDisability = qs.Any(q => q.TypeOfDisability?.Any(d => {
                             if (d.Disability == TypeOfDisability.None) return false;
-                            if (d.Disability == TypeOfDisability.Intellectual || (int)d.Disability == 1)
+                            if (d.Disability == TypeOfDisability.Intellectual)
                             {
                                 return IsDIPositive(student.ID);
                             }
@@ -459,11 +465,12 @@ namespace SingularSystem.Controllers
                         studentsWithDisabilityIds.Add(student.ID);
                 }
 
-                // Self-healing: atualizar RegistrationType baseado nos BaseDocuments (PsychopedagogueQuestionnaire)
+                // Self-healing: atualizar RegistrationType baseado nos BaseDocuments ou deficiências declaradas
                 var studentsToUpdate = new List<Student>();
                 foreach (var student in students)
                 {
-                    if (!latestQuestionnaireByStudent.ContainsKey(student.ID)) continue;
+                    var hasDeclaredDisability = student.Disabilities?.Any(d => d.Disability != TypeOfDisability.None) == true;
+                    if (!latestQuestionnaireByStudent.ContainsKey(student.ID) && !hasDeclaredDisability) continue;
 
                     var targetType = studentsWithDisabilityIds.Contains(student.ID) ? "AEE" : "Geral";
                     if (student.RegistrationType != targetType)
@@ -485,8 +492,8 @@ namespace SingularSystem.Controllers
                 var studentsWithDisorderAndDisabilityIds = new HashSet<Guid>();
                 foreach (var student in students)
                 {
-                    bool hasDisorder = false;
-                    if (questionnairesByStudent.TryGetValue(student.ID, out var qs))
+                    bool hasDisorder = student.Disorders?.Any(d => d.Disorder != TypeOfDisorder.None) == true;
+                    if (!hasDisorder && questionnairesByStudent.TryGetValue(student.ID, out var qs))
                     {
                         hasDisorder = qs.Any(q => q.TypeOfDisorder?.Any(d => d.Disorder != TypeOfDisorder.None) == true);
                     }
@@ -728,14 +735,22 @@ namespace SingularSystem.Controllers
                 // Distribuição por tipo de deficiência usando BaseDocuments (mesma fonte do Relatório Geral AEE)
                 foreach (var student in students)
                 {
-                    List<TypeOfDisability>? disabilities = null;
+                    var disabilitySet = new HashSet<TypeOfDisability>();
+
+                    if (student.Disabilities != null)
+                    {
+                        foreach (var d in student.Disabilities.Where(d => d.Disability != TypeOfDisability.None))
+                        {
+                            disabilitySet.Add(d.Disability);
+                        }
+                    }
 
                     if (latestQuestionnaireByStudent.TryGetValue(student.ID, out var latestQ))
                     {
-                        disabilities = latestQ.TypeOfDisability?
+                        var clinicalDisabilities = latestQ.TypeOfDisability?
                             .Where(d => d.Disability != TypeOfDisability.None)
                             .Where(d => {
-                                if (d.Disability == TypeOfDisability.Intellectual || (int)d.Disability == 1)
+                                if (d.Disability == TypeOfDisability.Intellectual)
                                 {
                                     return IsDIPositive(student.ID);
                                 }
@@ -743,23 +758,25 @@ namespace SingularSystem.Controllers
                             })
                             .Select(d => d.Disability)
                             .ToList();
+
+                        if (clinicalDisabilities != null)
+                        {
+                            foreach (var d in clinicalDisabilities)
+                                disabilitySet.Add(d);
+                        }
                     }
 
-                    if (disabilities == null)
+                    if (IsDIPositive(student.ID))
                     {
-                        disabilities = new List<TypeOfDisability>();
+                        disabilitySet.Add(TypeOfDisability.Intellectual);
                     }
 
-                    if (!disabilities.Contains(TypeOfDisability.Intellectual) && IsDIPositive(student.ID))
+                    if (IsTEAPositive(student.ID))
                     {
-                        disabilities.Add(TypeOfDisability.Intellectual);
+                        disabilitySet.Add(TypeOfDisability.TEA);
                     }
 
-                    if (!disabilities.Contains(TypeOfDisability.TEA) && IsTEAPositive(student.ID))
-                    {
-                        disabilities.Add(TypeOfDisability.TEA);
-                    }
-
+                    var disabilities = disabilitySet.ToList();
                     if (disabilities.Count == 0) continue;
 
                     if (disabilities.Count > 1)
@@ -1125,7 +1142,12 @@ namespace SingularSystem.Controllers
             var lastDayOfLastMonth = firstDayOfThisMonth.AddDays(-1);
             var firstDayOfLastMonth = new DateTime(lastDayOfLastMonth.Year, lastDayOfLastMonth.Month, 1);
 
-            var studentsQuery = _appDbContext.Students.Include(s => s.School).AsQueryable();
+            var studentsQuery = _appDbContext.Students
+                .Include(s => s.School)
+                .Include(s => s.Disabilities)
+                .Include(s => s.Disorders)
+                .AsSplitQuery()
+                .AsQueryable();
 
             if (_tenantContext.IsPrivatePlan)
             {
@@ -1157,6 +1179,7 @@ namespace SingularSystem.Controllers
                     Helpers.GetEnumValueFromDisplayName<TypeOfDisability>(filter.Disability);
 
                 studentsQuery = studentsQuery.Where(s =>
+                    s.Disabilities.Any(d => d.Disability == disabilityEnum) ||
                     s.BaseDocuments.OfType<Report>().Any(r =>
                         r.PsychopedagogueReport != null &&
                         r.PsychopedagogueReport.PsychopedagogueQuestionnaire.TypeOfDisability
@@ -1235,6 +1258,14 @@ namespace SingularSystem.Controllers
             int? totalReportsLast30Days = null;
             Dictionary<string, int>? numberOfReportsPerMonth = null;
 
+            var disabilitiesByStudent = students.ToDictionary(
+                s => s.ID,
+                s => s.Disabilities?
+                    .Where(d => d.Disability != TypeOfDisability.None)
+                    .Select(d => d.Disability)
+                    .ToHashSet() ?? new HashSet<TypeOfDisability>()
+            );
+
             if (access.IncludeReportFields)
             {
                 var filteredReportsQuery = _appDbContext.Reports
@@ -1285,32 +1316,21 @@ namespace SingularSystem.Controllers
 
                 foreach (var report in latestReportsByStudent)
                 {
-                    var disabilities =
+                    if (!report.StudentID.HasValue) continue;
+                    var clinical =
                         report.PsychopedagogueReport?.PsychopedagogueQuestionnaire?.TypeOfDisability?
                         .Where(d => d.Disability != TypeOfDisability.None)
-                        .ToList();
+                        .Select(d => d.Disability);
 
-                    if (disabilities == null || disabilities.Count == 0) continue;
-
-                    if (disabilities.Count > 1)
+                    if (clinical == null) continue;
+                    if (!disabilitiesByStudent.TryGetValue(report.StudentID.Value, out var set))
                     {
-                        var key = TypeOfDisability.Multiple.GetDisplayName();
-                        if (string.IsNullOrWhiteSpace(key)) continue;
-
-                        if (typeOfDisability.ContainsKey(key))
-                            typeOfDisability[key]++;
-                        else
-                            typeOfDisability[key] = 1;
+                        set = new HashSet<TypeOfDisability>();
+                        disabilitiesByStudent[report.StudentID.Value] = set;
                     }
-                    else
+                    foreach (var d in clinical)
                     {
-                        var key = disabilities.First().Disability.GetDisplayName();
-                        if (string.IsNullOrWhiteSpace(key)) continue;
-
-                        if (typeOfDisability.ContainsKey(key))
-                            typeOfDisability[key]++;
-                        else
-                            typeOfDisability[key] = 1;
+                        set.Add(d);
                     }
                 }
 
@@ -1334,6 +1354,20 @@ namespace SingularSystem.Controllers
                         numberOfReportsPerMonth[month] = 0;
                     }
                 }
+            }
+
+            foreach (var (_, set) in disabilitiesByStudent)
+            {
+                if (set.Count == 0) continue;
+                var key = set.Count > 1
+                    ? TypeOfDisability.Multiple.GetDisplayName()
+                    : set.First().GetDisplayName();
+                if (string.IsNullOrWhiteSpace(key)) continue;
+
+                if (typeOfDisability.ContainsKey(key))
+                    typeOfDisability[key]++;
+                else
+                    typeOfDisability[key] = 1;
             }
 
             var numberOfStudentsPerMonth = students

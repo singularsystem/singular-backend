@@ -39,7 +39,10 @@ namespace SingularSystem.DTOs.Students
         public string CPF { get; set; } = string.Empty;
 
         public string ReportStatus { get; set; } = string.Empty;
+        public string RegistrationType { get; set; } = "Geral";
         public string TypeOfDisability { get; set; } = string.Empty;
+        public List<string> Disabilities { get; set; } = new();
+        public List<string> Disorders { get; set; } = new();
         public Guid? MCHATRQuestionnaireID { get; set; }
         public int MCHATRQuestionnaireScore { get; set; } = 0;
 

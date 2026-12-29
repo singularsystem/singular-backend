@@ -12,6 +12,9 @@
         public string? SchoolCity { get; set; }
         public string? SchoolState { get; set; }
         public string? Serie { get; set; }
+        public string RegistrationType { get; set; } = "Geral";
+        public List<string> Disabilities { get; set; } = new();
+        public List<string> Disorders { get; set; } = new();
         public DateTime? DateOfBirth { get; set; }
         public string NameOfPersonResponsible { get; set; }
         public string FormattedDateOfBirth =>
