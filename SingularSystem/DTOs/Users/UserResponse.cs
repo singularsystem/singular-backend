@@ -1,4 +1,4 @@
-﻿using SingularSystem.Extensions;
+using SingularSystem.Extensions;
 using System.ComponentModel.DataAnnotations;
 using System.Globalization;
 
@@ -16,9 +16,10 @@ namespace SingularSystem.DTOs.Users
         public string City { get; set; }
         public string Sex { get; set; }
         public DateTime DateOfBirth { get; set; }
-        public string FormattedDateOfBirth => DateOfBirth.ToString("dd/MM/yyyy");
-        public int Age => DateTime.Now.Year - DateOfBirth.Year -
-                         (DateTime.Now.DayOfYear < DateOfBirth.DayOfYear ? 1 : 0);
+        public string FormattedDateOfBirth => DateOfBirth.Year <= 1900 ? string.Empty : DateOfBirth.ToString("dd/MM/yyyy");
+        public int Age => DateOfBirth.Year <= 1900
+            ? 0
+            : DateTime.Now.Year - DateOfBirth.Year - (DateTime.Now.DayOfYear < DateOfBirth.DayOfYear ? 1 : 0);
         public string Address { get; set; }
         public Guid? SchoolID { get; set; }
         public string? SchoolName { get; set; }
@@ -29,7 +30,7 @@ namespace SingularSystem.DTOs.Users
         public DateTime CreatedAt { get; set; }
         public string LocalCreatedAt => CreatedAt.ToBrazilianTime().ToString("dd/MM/yyyy HH:mm", new CultureInfo("pt-BR"));
 
-        [Display(Name = "�ltima atualiza��o")]
+        [Display(Name = "Última atualização")]
         public DateTime? UpdatedAt { get; set; }
         public string? LocalUpdatedAt => UpdatedAt?.ToBrazilianTime().ToString("dd/MM/yyyy HH:mm", new CultureInfo("pt-BR"));
         public string PlanType { get; set; } = "Publico";

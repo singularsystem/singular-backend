@@ -525,7 +525,7 @@ namespace SingularSystem.Controllers
                 return BadRequest(new ApiResponse<object>
                 {
                     Success = false,
-                    Message = $"Ocorreu um erro na cadastrar novo usuário. {ex.Message}"
+                    Message = $"Ocorreu um erro ao cadastrar novo usuário. {ex.Message}"
                 });
             }
         }
@@ -606,7 +606,7 @@ namespace SingularSystem.Controllers
                     UserName = userName,
                     PhoneNumber = model.PhoneNumber,
                     Sex = sex,
-                    DateOfBirth = model.DateOfBirth ?? DateTime.UtcNow,
+                    DateOfBirth = model.DateOfBirth ?? new DateTime(1900, 1, 1, 0, 0, 0, DateTimeKind.Utc),
                     Address = model.Address ?? string.Empty,
                     City = string.Empty,
                     State = string.Empty,
@@ -1232,15 +1232,50 @@ namespace SingularSystem.Controllers
                     });
                 }
 
+                if (model.DateOfBirth.HasValue)
+                {
+                    var todayBrazil = DateTime.UtcNow.ToBrazilianTime().Date;
+                    if (model.DateOfBirth.Value.Year < 1900 || model.DateOfBirth.Value.Date > todayBrazil)
+                    {
+                        return BadRequest(new ApiResponse<object>
+                        {
+                            Success = false,
+                            Message = "Data de nascimento inválida. Informe uma data válida que não esteja no futuro."
+                        });
+                    }
+                }
+
+                if (!string.IsNullOrWhiteSpace(model.Sex))
+                {
+                    var allowedSexValues = new[] { "Feminino", "Masculino", "Outro", "Nenhum(a)" };
+                    if (!allowedSexValues.Contains(model.Sex.Trim(), StringComparer.OrdinalIgnoreCase))
+                    {
+                        return BadRequest(new ApiResponse<object>
+                        {
+                            Success = false,
+                            Message = "Sexo inválido. Selecione Feminino, Masculino ou Outro."
+                        });
+                    }
+                }
+
                 Guid? modelSchoolId = string.IsNullOrWhiteSpace(model.SchoolID) ? null : Guid.Parse(model.SchoolID);
+
+                var normalizedIncomingSex = string.IsNullOrWhiteSpace(model.Sex)
+                    ? userToUpdate.Sex
+                    : Helpers.GetEnumValueFromDisplayName<Sex>(model.Sex);
+                var normalizedIncomingDob = model.DateOfBirth.HasValue
+                    ? DateTime.SpecifyKind(model.DateOfBirth.Value.Date, DateTimeKind.Utc)
+                    : userToUpdate.DateOfBirth;
 
                 if (
                     userToUpdate.Email == model.Email &&
                     userToUpdate.FullName == model.FullName &&
-                    userToUpdate.Address == model.Address &&
-                    userToUpdate.City == model.City &&
-                    userToUpdate.State == model.State &&
+                    userToUpdate.Address == (model.Address ?? string.Empty) &&
+                    userToUpdate.City == Helpers.NormalizeCity(model.City ?? string.Empty) &&
+                    (userToUpdate.State ?? string.Empty) == Helpers.NormalizeState(model.State ?? string.Empty) &&
                     userToUpdate.PhoneNumber == model.PhoneNumber &&
+                    userToUpdate.Sex == normalizedIncomingSex &&
+                    userToUpdate.DateOfBirth.Date == normalizedIncomingDob.Date &&
                     userToUpdate.SchoolID == modelSchoolId
                 )
                 {
@@ -1320,7 +1355,9 @@ namespace SingularSystem.Controllers
                         userToUpdate.Email,
                         userToUpdate.FullName,
                         userToUpdate.Address,
-                        userToUpdate.City
+                        userToUpdate.City,
+                        Sex = userToUpdate.Sex.GetDisplayName(),
+                        userToUpdate.DateOfBirth
                     }
                 });
             }

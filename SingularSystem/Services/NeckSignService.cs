@@ -167,6 +167,23 @@ namespace SingularSystem.Services
                 return false;
             }
 
+            if (entity is RegularTeacherEvaluationDocument evalDoc &&
+                !RegularTeacherDocumentCompleteness.IsCaseStudyComplete(evalDoc))
+            {
+                _logger.LogWarning(
+                    "CreateDoc (NeckSign) abortado: Estudo de Caso {IdDoc} incompleto.",
+                    idDoc);
+                return false;
+            }
+
+            if (entity is PEI peiDoc && (peiDoc.Subjects == null || peiDoc.Subjects.Count == 0))
+            {
+                _logger.LogWarning(
+                    "CreateDoc (NeckSign) abortado: PEI {IdDoc} sem disciplinas preenchidas.",
+                    idDoc);
+                return false;
+            }
+
             // Req 2.5/2.6/2.7: composição e filtragem de signatários. Lista vazia → false, sem POST.
             var signers = await ComposeSignersAsync(documentType, idDoc);
             if (signers.Count == 0)
@@ -424,10 +441,13 @@ namespace SingularSystem.Services
                 DocumentType.Report => await _appDbContext.Reports.IgnoreQueryFilters()
                     .FirstOrDefaultAsync(temp => temp.ID == idDoc),
                 DocumentType.Pei => await _appDbContext.PEIs.IgnoreQueryFilters()
+                    .Include(temp => temp.Subjects)
                     .FirstOrDefaultAsync(temp => temp.ID == idDoc),
                 DocumentType.Paee => await _appDbContext.PAEEs.IgnoreQueryFilters()
                     .FirstOrDefaultAsync(temp => temp.ID == idDoc),
                 DocumentType.CaseStudy => await _appDbContext.RegularTeacherEvaluationDocuments.IgnoreQueryFilters()
+                    .Include(temp => temp.RegularTeacherQuestionnaire)
+                    .Include(temp => temp.RegularTeacherScreening)
                     .FirstOrDefaultAsync(temp => temp.ID == idDoc),
                 _ => null
             };

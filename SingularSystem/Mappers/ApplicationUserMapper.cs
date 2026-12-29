@@ -82,10 +82,18 @@ namespace SingularSystem.Mappers
         {
             entity.Email = model.Email;
             entity.FullName = model.FullName;
-            entity.Address = model.Address;
-            entity.City = Helpers.NormalizeCity(model.City);
-            entity.State = Helpers.NormalizeState(model.State);
+            entity.Address = model.Address ?? string.Empty;
+            entity.City = Helpers.NormalizeCity(model.City ?? string.Empty);
+            entity.State = Helpers.NormalizeState(model.State ?? string.Empty);
             entity.PhoneNumber = model.PhoneNumber;
+            if (!string.IsNullOrWhiteSpace(model.Sex))
+            {
+                entity.Sex = Helpers.GetEnumValueFromDisplayName<Sex>(model.Sex);
+            }
+            if (model.DateOfBirth.HasValue)
+            {
+                entity.DateOfBirth = DateTime.SpecifyKind(model.DateOfBirth.Value.Date, DateTimeKind.Utc);
+            }
             entity.SchoolID = string.IsNullOrWhiteSpace(model.SchoolID)
                 ? null
                 : Guid.Parse(model.SchoolID);

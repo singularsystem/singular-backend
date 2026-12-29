@@ -197,6 +197,7 @@ namespace SingularSystem.Controllers
             {
                 return StatusCode(StatusCodes.Status403Forbidden, ex.ToResponse());
             }
+            catch (IncompleteDocumentException ex) { return BadRequest(new ApiResponse<object> { Success = false, Message = ex.Message }); }
             catch (NotSupportedException ex) { return BadRequest(ex.Message); }
             catch (KeyNotFoundException)     { return NotFound(); }
             catch (Exception ex)

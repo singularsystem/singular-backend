@@ -43,7 +43,23 @@ namespace SingularSystem.Tests
                 UserName = "resp@test.local"
             };
             ctx.Users.Add(user);
-            ctx.PEIs.Add(new PEI { ID = id, User = user, UserID = user.Id, DocumentStatus = Status.None, SignatureProvider = SignatureProvider.NeckSign });
+            ctx.PEIs.Add(new PEI
+            {
+                ID = id,
+                User = user,
+                UserID = user.Id,
+                DocumentStatus = Status.None,
+                SignatureProvider = SignatureProvider.NeckSign,
+                Subjects = new List<PEI_Subject>
+                {
+                    new PEI_Subject
+                    {
+                        ID = Guid.NewGuid(),
+                        PEIID = id,
+                        Subject = (Subject)1
+                    }
+                }
+            });
             ctx.SaveChanges();
             ctx.ChangeTracker.Clear();
         }

@@ -619,7 +619,7 @@ namespace SingularSystem.Services
                         IsActive = true,
                         TenantId = request.PlanType == PlanType.Empresa ? tenantId : null,
                         CreatedAt = now,
-                        DateOfBirth = new DateTime(1990, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+                        DateOfBirth = new DateTime(1900, 1, 1, 0, 0, 0, DateTimeKind.Utc),
                         Sex = Sex.None,
                         Address = string.Empty,
                         City = string.Empty,
