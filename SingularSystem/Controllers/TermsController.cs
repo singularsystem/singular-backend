@@ -11,6 +11,11 @@ namespace SingularSystem.Controllers
     [Route("api/v1/terms")]
     public class TermsController : ControllerBase
     {
+        private static readonly HashSet<string> AllowedTermKeys = new(StringComparer.Ordinal)
+        {
+            "AEE_TERMO_RESPONSABILIDADE"
+        };
+
         private readonly AppDbContext _db;
         private readonly IConfiguration _configuration;
 
@@ -34,9 +39,13 @@ namespace SingularSystem.Controllers
         }
 
         // GET /api/v1/terms/active?key=AEE_TERMO_RESPONSABILIDADE
+        [AllowAnonymous]
         [HttpGet("active")]
         public async Task<ActionResult<TermResponse>> GetActive([FromQuery] string key = "AEE_TERMO_RESPONSABILIDADE")
         {
+            if (string.IsNullOrWhiteSpace(key) || !AllowedTermKeys.Contains(key))
+                return BadRequest(new { message = "Chave de termo inválida." });
+
             var isV2 = _configuration["Legal:TermVersion"] == "2";
 
             var term = await _db.Set<Term>()
@@ -82,6 +91,9 @@ namespace SingularSystem.Controllers
         [HttpGet("active/status")]
         public async Task<ActionResult<ActiveTermStatusResponse>> GetActiveStatus([FromQuery] string key = "AEE_TERMO_RESPONSABILIDADE")
         {
+            if (string.IsNullOrWhiteSpace(key) || !AllowedTermKeys.Contains(key))
+                return BadRequest(new { message = "Chave de termo inválida." });
+
             var userId = GetUserId();
 
             var term = await _db.Set<Term>()
@@ -111,14 +123,18 @@ namespace SingularSystem.Controllers
         [HttpPost("active/accept")]
         public async Task<IActionResult> AcceptActive([FromQuery] string key = "AEE_TERMO_RESPONSABILIDADE", [FromBody] AcceptActiveTermRequest req = default!)
         {
+            if (string.IsNullOrWhiteSpace(key) || !AllowedTermKeys.Contains(key))
+                return BadRequest(new { message = "Chave de termo inválida." });
+
             if (req is null || req.Accepted != true)
                 return BadRequest(new { message = "Aceite obrigatório (Accepted=true)." });
 
             var userId = GetUserId();
             var isV2 = _configuration["Legal:TermVersion"] == "2";
+            var expectedVersion = isV2 ? "2" : "1";
 
             var term = await _db.Set<Term>()
-                .Where(t => t.Key == key && t.IsActive)
+                .Where(t => t.Key == key && t.IsActive && t.Version == expectedVersion)
                 .OrderByDescending(t => t.PublishedAt)
                 .FirstOrDefaultAsync();
 
@@ -131,7 +147,7 @@ namespace SingularSystem.Controllers
                     {
                         Id = isV2 ? Guid.Parse("00000000-0000-0000-0000-000000000002") : Guid.Parse("00000000-0000-0000-0000-000000000001"),
                         Key = key,
-                        Version = isV2 ? "2" : "1",
+                        Version = expectedVersion,
                         Title = "Termo de Responsabilidade e Uso — Singular System",
                         Content = fallbackContent,
                         ContentFormat = "markdown",
@@ -168,8 +184,7 @@ namespace SingularSystem.Controllers
                 IpAddress = ip,
                 UserAgent = string.IsNullOrWhiteSpace(ua) ? null : ua,
                 AcceptanceHash = acceptanceHash,
-                // Se quiser snapshot congelado preenchido, set aqui (opcional):
-                // RenderedContentSnapshot = term.Content
+                RenderedContentSnapshot = term.Content
             };
 
             _db.Add(acceptance);

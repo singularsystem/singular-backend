@@ -17,7 +17,7 @@ namespace SingularSystem.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "8.0.16")
+                .HasAnnotation("ProductVersion", "8.0.34")
                 .HasAnnotation("Relational:MaxIdentifierLength", 128);
 
             SqlServerModelBuilderExtensions.UseIdentityColumns(modelBuilder);
@@ -209,6 +209,85 @@ namespace SingularSystem.Migrations
                     b.ToTable("AdminAuditEvents", (string)null);
                 });
 
+            modelBuilder.Entity("SingularSystem.Domain.Audit.SecurityAuditEvent", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("ActorRole")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("ActorUserId")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("CorrelationId")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("DetailsJson")
+                        .HasMaxLength(2000)
+                        .HasColumnType("nvarchar(2000)");
+
+                    b.Property<string>("EventType")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("HttpMethod")
+                        .HasMaxLength(16)
+                        .HasColumnType("nvarchar(16)");
+
+                    b.Property<string>("IpAddress")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("Outcome")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
+
+                    b.Property<string>("Path")
+                        .HasMaxLength(256)
+                        .HasColumnType("nvarchar(256)");
+
+                    b.Property<int?>("StatusCode")
+                        .HasColumnType("int");
+
+                    b.Property<string>("TargetEntityId")
+                        .HasMaxLength(128)
+                        .HasColumnType("nvarchar(128)");
+
+                    b.Property<string>("TargetEntityType")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("TenantId")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<DateTime>("TimestampUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("UserAgent")
+                        .HasMaxLength(256)
+                        .HasColumnType("nvarchar(256)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("TimestampUtc");
+
+                    b.HasIndex("ActorUserId", "TimestampUtc");
+
+                    b.HasIndex("EventType", "TimestampUtc");
+
+                    b.HasIndex("TenantId", "TimestampUtc");
+
+                    b.ToTable("SecurityAuditEvents", (string)null);
+                });
+
             modelBuilder.Entity("SingularSystem.Domain.Idempotency.AdminIdempotencyKey", b =>
                 {
                     b.Property<Guid>("Id")
@@ -308,6 +387,75 @@ namespace SingularSystem.Migrations
                     b.HasIndex("TenantId", "Status");
 
                     b.ToTable("PlanSubscriptions");
+                });
+
+            modelBuilder.Entity("SingularSystem.Domain.Privacy.GuardianConsentRecord", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("ConsentTermVersion")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
+
+                    b.Property<Guid?>("EvidenceAttachmentId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime>("GrantedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("GuardianDocumentHash")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("nvarchar(128)");
+
+                    b.Property<string>("GuardianName")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<string>("GuardianRelationship")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("LegalBasis")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("RecordedByUserId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("RecordedFromIp")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("RevocationReason")
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)");
+
+                    b.Property<DateTime?>("RevokedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<Guid>("StudentId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("TenantId")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("StudentId", "GrantedAtUtc");
+
+                    b.HasIndex("TenantId", "StudentId");
+
+                    b.ToTable("GuardianConsentRecords", (string)null);
                 });
 
             modelBuilder.Entity("SingularSystem.Models.Entities.ApplicationUser", b =>
@@ -1654,7 +1802,7 @@ namespace SingularSystem.Migrations
                         .HasColumnType("nvarchar(max)");
 
                     b.Property<string>("TenantId")
-                        .HasColumnType("nvarchar(max)");
+                        .HasColumnType("nvarchar(450)");
 
                     b.Property<DateTime?>("UpdatedAt")
                         .HasColumnType("datetime2");
@@ -1663,19 +1811,37 @@ namespace SingularSystem.Migrations
 
                     b.HasIndex("CPF")
                         .IsUnique()
-                        .HasFilter("[CPF] IS NOT NULL AND [CPF] <> '' AND [IsActive] = 1");
+                        .HasDatabaseName("IX_Students_CPF_Public")
+                        .HasFilter("[TenantId] IS NULL AND [CPF] IS NOT NULL AND [CPF] <> '' AND [IsActive] = 1");
 
                     b.HasIndex("IsActive");
 
                     b.HasIndex("RG")
                         .IsUnique()
-                        .HasFilter("[RG] IS NOT NULL AND [RG] <> '' AND [IsActive] = 1");
+                        .HasDatabaseName("IX_Students_RG_Public")
+                        .HasFilter("[TenantId] IS NULL AND [RG] IS NOT NULL AND [RG] <> '' AND [IsActive] = 1");
 
                     b.HasIndex("SUSCard")
                         .IsUnique()
-                        .HasFilter("[SUSCard] IS NOT NULL AND [SUSCard] <> '' AND [IsActive] = 1");
+                        .HasDatabaseName("IX_Students_SUSCard_Public")
+                        .HasFilter("[TenantId] IS NULL AND [SUSCard] IS NOT NULL AND [SUSCard] <> '' AND [IsActive] = 1");
 
                     b.HasIndex("SchoolID");
+
+                    b.HasIndex("TenantId", "CPF")
+                        .IsUnique()
+                        .HasDatabaseName("IX_Students_TenantId_CPF_Private")
+                        .HasFilter("[TenantId] IS NOT NULL AND [CPF] IS NOT NULL AND [CPF] <> '' AND [IsActive] = 1");
+
+                    b.HasIndex("TenantId", "RG")
+                        .IsUnique()
+                        .HasDatabaseName("IX_Students_TenantId_RG_Private")
+                        .HasFilter("[TenantId] IS NOT NULL AND [RG] IS NOT NULL AND [RG] <> '' AND [IsActive] = 1");
+
+                    b.HasIndex("TenantId", "SUSCard")
+                        .IsUnique()
+                        .HasDatabaseName("IX_Students_TenantId_SUSCard_Private")
+                        .HasFilter("[TenantId] IS NOT NULL AND [SUSCard] IS NOT NULL AND [SUSCard] <> '' AND [IsActive] = 1");
 
                     b.ToTable("Students");
                 });

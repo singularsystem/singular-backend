@@ -183,7 +183,7 @@ namespace SingularSystem.Tests.Checkout
             AuditTrail = new CheckoutAuditTrailService(Db, Protector, new CapturingLogger<CheckoutAuditTrailService>());
             PlanResolver = new CheckoutProductPlanResolver(Db, Microsoft.Extensions.Options.Options.Create(Options));
             EmailTemplateService = new CheckoutEmailService(Options);
-            ProvisioningService = new ProvisioningService(Db, UserManager, RoleManager, PlanResolver, Scheduler, ProvisioningLogger, checkoutOptions: Microsoft.Extensions.Options.Options.Create(Options));
+            ProvisioningService = new ProvisioningService(Db, UserManager, RoleManager, PlanResolver, Scheduler, ProvisioningLogger, checkoutOptions: Microsoft.Extensions.Options.Options.Create(Options), payloadProtector: Protector);
             TransitionService = new SubscriptionTransitionService(Db, UserManager, PlanResolver, new CapturingLogger<SubscriptionTransitionService>());
 
             ProcessJob = new ProcessCheckoutEventJob(
@@ -192,7 +192,7 @@ namespace SingularSystem.Tests.Checkout
 
             EmailJob = new SendTransactionalEmailJob(
                 EmailService, EmailTemplateService, AuditTrail, Db,
-                Microsoft.Extensions.Options.Options.Create(Options), EmailJobLogger)
+                Microsoft.Extensions.Options.Options.Create(Options), EmailJobLogger, payloadProtector: Protector)
             {
                 SkipRealDelayForTesting = true
             };

@@ -63,6 +63,49 @@ namespace SingularSystem.Controllers
                 var access = _dashboardPolicy.Resolve(_tenantContext);
                 filter = DashboardFilterScope.Apply(filter, access);
 
+                var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+                if (string.IsNullOrEmpty(userId))
+                {
+                    return Unauthorized();
+                }
+
+                var user = await _userManager.FindByIdAsync(userId);
+                if (user == null)
+                {
+                    return NotFound(new ApiResponse<object>
+                    {
+                        Success = false,
+                        Message = $"Usuário com ID {userId} não foi encontrado"
+                    });
+                }
+
+                // If user is linked to a school but City or State is null/empty, fallback to the school's location
+                if (user.SchoolID.HasValue && (string.IsNullOrWhiteSpace(user.City) || string.IsNullOrWhiteSpace(user.State)))
+                {
+                    var userSchool = await _appDbContext.Schools.FindAsync(user.SchoolID.Value);
+                    if (userSchool != null)
+                    {
+                        if (string.IsNullOrWhiteSpace(user.City)) user.City = userSchool.City;
+                        if (string.IsNullOrWhiteSpace(user.State)) user.State = userSchool.State;
+                    }
+                }
+
+                // Normalize user state/city to match database format in memory
+                if (!string.IsNullOrWhiteSpace(user.State))
+                {
+                    user.State = Helpers.NormalizeState(user.State);
+                }
+                if (!string.IsNullOrWhiteSpace(user.City))
+                {
+                    user.City = Helpers.NormalizeCity(user.City);
+                }
+
+                var userRoles = await _userManager.GetRolesAsync(user);
+                var isAdmin = userRoles.Contains("Admin");
+                var isSocialWorkUser = userRoles.Contains("SocialWork");
+                var isPsychologistUser = userRoles.Contains("Psychologist");
+                var isPsychopedagogueUser = userRoles.Contains("Psychopedagogue");
+
                 var referenceDate = DateTime.UtcNow;
                 int? targetYear = filter.Year;
                 int? targetMonth = filter.Month;
@@ -97,7 +140,7 @@ namespace SingularSystem.Controllers
                            .ToList();
 
                 var schools = access.IncludeGeographicFields
-                    ? await _appDbContext.Schools.ToListAsync()
+                    ? await _appDbContext.Schools.AsNoTracking().ToListAsync()
                     : new List<School>();
                 var students = await _appDbContext.Students
                     .Include(s => s.School)
@@ -105,6 +148,8 @@ namespace SingularSystem.Controllers
                     .Include(s => s.Disorders)
                     .AsSplitQuery()
                     .Where(s => s.IsActive)
+                    .WhereInTenant(_tenantContext, isAdmin)
+                    .AsNoTracking()
                     .ToListAsync();
                 var reports = access.IncludeReportFields
                     ? await _appDbContext.Reports
@@ -114,16 +159,18 @@ namespace SingularSystem.Controllers
                         .Include(r => r.PsychologistReport).ThenInclude(pr => pr!.PsychologistQuestionnaire)
                         .Include(r => r.PsychopedagogueReport).ThenInclude(p => p!.PsychopedagogueQuestionnaire).ThenInclude(q => q.TypeOfDisability)
                         .Include(r => r.PsychopedagogueReport).ThenInclude(p => p!.PsychopedagogueQuestionnaire).ThenInclude(q => q.TypeOfDisorder)
+                        .WhereStudentInTenant(_tenantContext, isAdmin)
+                        .AsNoTracking()
                         .ToListAsync()
                     : new List<Report>();
                 var municipalityTargets = access.IncludeGeographicFields
-                    ? await _appDbContext.MunicipalityStudentTargets.ToListAsync()
+                    ? await _appDbContext.MunicipalityStudentTargets.AsNoTracking().ToListAsync()
                     : new List<MunicipalityStudentTarget>();
-                var paees = await _appDbContext.PAEEs.Include(s => s.Student).Include(s => s.Student!.School).ToListAsync();
-                var peis = await _appDbContext.PEIs.Include(s => s.Student).Include(s => s.Student!.School).ToListAsync();
-                var regularTeacherScreenings = await _appDbContext.RegularTeacherScreenings.Include(s => s.Student).Include(s => s.Student!.School).ToListAsync();
-                var regularTeacherQuestionnaires = await _appDbContext.RegularTeacherQuestionnaires.Include(s => s.Student).Include(s => s.Student!.School).ToListAsync();
-                var regularTeacherCaseStudies = await _appDbContext.RegularTeacherEvaluationDocuments.Include(s => s.Student).Include(s => s.Student!.School).ToListAsync();
+                var paees = await _appDbContext.PAEEs.Include(s => s.Student).Include(s => s.Student!.School).WhereStudentInTenant(_tenantContext, isAdmin).AsNoTracking().ToListAsync();
+                var peis = await _appDbContext.PEIs.Include(s => s.Student).Include(s => s.Student!.School).WhereStudentInTenant(_tenantContext, isAdmin).AsNoTracking().ToListAsync();
+                var regularTeacherScreenings = await _appDbContext.RegularTeacherScreenings.Include(s => s.Student).Include(s => s.Student!.School).WhereStudentInTenant(_tenantContext, isAdmin).AsNoTracking().ToListAsync();
+                var regularTeacherQuestionnaires = await _appDbContext.RegularTeacherQuestionnaires.Include(s => s.Student).Include(s => s.Student!.School).WhereStudentInTenant(_tenantContext, isAdmin).AsNoTracking().ToListAsync();
+                var regularTeacherCaseStudies = await _appDbContext.RegularTeacherEvaluationDocuments.Include(s => s.Student).Include(s => s.Student!.School).WhereStudentInTenant(_tenantContext, isAdmin).AsNoTracking().ToListAsync();
 
                 if (_tenantContext.IsPrivatePlan)
                 {
@@ -201,57 +248,8 @@ namespace SingularSystem.Controllers
                          (DateTime.Now.DayOfYear < s.DateOfBirth.DayOfYear ? 1 : 0)) < filter.MaximumAge).ToList();
                 }
 
-                var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
-
-                if (string.IsNullOrEmpty(userId))
-                {
-                    return Unauthorized();
-                }
-
-                var user = await _userManager.FindByIdAsync(userId);
-
-                if (user == null)
-                {
-
-                    return NotFound(new ApiResponse<object>
-                    {
-                        Success = false,
-                        Message = $"Usuário com ID {userId} não foi encontrado"
-                    });
-                }
-
-                // If user is linked to a school but City or State is null/empty, fallback to the school's location
-                if (user.SchoolID.HasValue && (string.IsNullOrWhiteSpace(user.City) || string.IsNullOrWhiteSpace(user.State)))
-                {
-                    var userSchool = await _appDbContext.Schools.FindAsync(user.SchoolID.Value);
-                    if (userSchool != null)
-                    {
-                        if (string.IsNullOrWhiteSpace(user.City)) user.City = userSchool.City;
-                        if (string.IsNullOrWhiteSpace(user.State)) user.State = userSchool.State;
-                    }
-                }
-
-                // Normalize user state/city to match database format in memory
-                if (!string.IsNullOrWhiteSpace(user.State))
-                {
-                    user.State = Helpers.NormalizeState(user.State);
-                }
-                if (!string.IsNullOrWhiteSpace(user.City))
-                {
-                    user.City = Helpers.NormalizeCity(user.City);
-                }
-
-                var userRoles = await _userManager.GetRolesAsync(user);
-                var isAdmin = userRoles.Contains("Admin");
-                var isSocialWorkUser = userRoles.Contains("SocialWork");
-                var isPsychologistUser = userRoles.Contains("Psychologist");
-                var isPsychopedagogueUser = userRoles.Contains("Psychopedagogue");
-
                 if (_tenantContext.IsPrivatePlan)
                 {
-                    students = students.Where(s => s.TenantId == _tenantContext.TenantId).ToList();
-                    reports = reports.Where(s => s.Student != null && s.Student.TenantId == _tenantContext.TenantId).ToList();
-                    paees = paees.Where(s => s.Student != null && s.Student.TenantId == _tenantContext.TenantId).ToList();
                     var schoolIds = students.Where(s => s.SchoolID.HasValue).Select(s => s.SchoolID!.Value).ToHashSet();
                     schools = schools.Where(s => schoolIds.Contains(s.ID)).ToList();
                     municipalityTargets = new List<MunicipalityStudentTarget>();
@@ -465,8 +463,7 @@ namespace SingularSystem.Controllers
                         studentsWithDisabilityIds.Add(student.ID);
                 }
 
-                // Self-healing: atualizar RegistrationType baseado nos BaseDocuments ou deficiências declaradas
-                var studentsToUpdate = new List<Student>();
+                // Calcula RegistrationType em memória (GET estritamente read-only, sem escrita em banco)
                 foreach (var student in students)
                 {
                     var hasDeclaredDisability = student.Disabilities?.Any(d => d.Disability != TypeOfDisability.None) == true;
@@ -476,15 +473,7 @@ namespace SingularSystem.Controllers
                     if (student.RegistrationType != targetType)
                     {
                         student.RegistrationType = targetType;
-                        student.UpdatedAt = DateTime.UtcNow;
-                        studentsToUpdate.Add(student);
                     }
-                }
-
-                if (studentsToUpdate.Any())
-                {
-                    _appDbContext.Students.UpdateRange(studentsToUpdate);
-                    await _appDbContext.SaveChangesAsync();
                 }
 
                 // Identificar alunos com transtornos
@@ -921,7 +910,11 @@ namespace SingularSystem.Controllers
                             if (role == "Psychopedagogue") roleString = "Psicopedagogo(a)";
 
                             var filteredUsers = usersInRole.Where(u =>
-                                (!_tenantContext.IsPrivatePlan || u.TenantId == _tenantContext.TenantId) &&
+                                (_tenantContext.IsPrivatePlan
+                                    ? u.TenantId == _tenantContext.TenantId
+                                    : (isAdmin || (string.IsNullOrEmpty(u.TenantId) &&
+                                                   Helpers.StateMatches(u.State, user.State) &&
+                                                   Helpers.CityMatches(u.City, user.City)))) &&
                                 (string.IsNullOrEmpty(filter.Sex) || u.Sex.GetDisplayName() == filter.Sex) &&
                                 (string.IsNullOrEmpty(filter.State) || Helpers.StateMatches(u.State, filter.State)) &&
                                 (string.IsNullOrEmpty(filter.City) || Helpers.CityMatches(u.City, filter.City))
@@ -1007,16 +1000,18 @@ namespace SingularSystem.Controllers
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex.Message, ex);
+                SingularSystem.Security.LogSanitizer.LogSanitizedException(_logger, "StatisticsController.GetStatistics", ex);
                 return BadRequest(new ApiResponse<object>()
                 {
                     Success = false,
-                    Message = $"Erro ao retornar estatísticas gerais do sistema. {ex.Message}"
+                    Message = "Erro ao retornar estatísticas gerais do sistema.",
+                    Data = new { TraceId = HttpContext?.TraceIdentifier }
                 });
             }
         }
 
         [HttpPost("municipality-total")]
+        [Authorize(Roles = "Admin,Secretary,MunicipalManager")]
         [PlanFeatureAuthorize("Publico")]
         public async Task<IActionResult> UpsertMunicipalityTotal([FromBody] MunicipalityStudentTargetRequest request)
         {
@@ -1121,7 +1116,8 @@ namespace SingularSystem.Controllers
                 return BadRequest(new ApiResponse<object>
                 {
                     Success = false,
-                    Message = $"Erro ao salvar quantidade total de alunos por município. {ex.Message}"
+                    Message = "Erro ao salvar quantidade total de alunos por município.",
+                    Data = new { TraceId = HttpContext?.TraceIdentifier }
                 });
             }
         }
@@ -1131,6 +1127,40 @@ namespace SingularSystem.Controllers
         {
             var access = _dashboardPolicy.Resolve(_tenantContext);
             filter = DashboardFilterScope.Apply(filter, access);
+
+            var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+            if (string.IsNullOrEmpty(userId))
+            {
+                return Unauthorized();
+            }
+
+            var user = await _userManager.FindByIdAsync(userId);
+            if (user == null)
+            {
+                return Unauthorized();
+            }
+
+            if (user.SchoolID.HasValue && (string.IsNullOrWhiteSpace(user.City) || string.IsNullOrWhiteSpace(user.State)))
+            {
+                var userSchool = await _appDbContext.Schools.FindAsync(user.SchoolID.Value);
+                if (userSchool != null)
+                {
+                    if (string.IsNullOrWhiteSpace(user.City)) user.City = userSchool.City;
+                    if (string.IsNullOrWhiteSpace(user.State)) user.State = userSchool.State;
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(user.State))
+            {
+                user.State = Helpers.NormalizeState(user.State);
+            }
+            if (!string.IsNullOrWhiteSpace(user.City))
+            {
+                user.City = Helpers.NormalizeCity(user.City);
+            }
+
+            var userRoles = await _userManager.GetRolesAsync(user);
+            var isAdmin = userRoles.Contains("Admin");
 
             var currentYear = DateTime.Now.Year;
             var fullMonths = Enumerable.Range(1, 12)
@@ -1147,25 +1177,13 @@ namespace SingularSystem.Controllers
                 .Include(s => s.Disabilities)
                 .Include(s => s.Disorders)
                 .AsSplitQuery()
-                .AsQueryable();
-
-            if (_tenantContext.IsPrivatePlan)
-            {
-                studentsQuery = studentsQuery.Where(s => s.TenantId == _tenantContext.TenantId);
-            }
-
-            if (!string.IsNullOrWhiteSpace(filter.State))
-            {
-                studentsQuery = studentsQuery.Where(s => s.School != null && s.School.State == filter.State);
-            }
+                .AsNoTracking()
+                .WhereInTenant(_tenantContext, isAdmin);
 
             if (!string.IsNullOrWhiteSpace(filter.Sex))
             {
                 studentsQuery = studentsQuery.Where(s => s.Sex == Helpers.GetEnumValueFromDisplayName<Sex>(filter.Sex));
             }
-
-            if (!string.IsNullOrWhiteSpace(filter.City))
-                studentsQuery = studentsQuery.Where(s => s.School != null && s.School.City == filter.City);
 
             if (filter.SchoolID.HasValue)
                 studentsQuery = studentsQuery.Where(s => s.SchoolID == filter.SchoolID);
@@ -1225,18 +1243,48 @@ namespace SingularSystem.Controllers
             }
 
             var students = await studentsQuery.ToListAsync();
+
+            if (!_tenantContext.IsPrivatePlan && !isAdmin)
+            {
+                students = students.Where(s =>
+                    (Helpers.StateMatches(s.State, user.State) && Helpers.CityMatches(s.City, user.City)) ||
+                    (s.School != null && Helpers.StateMatches(s.School.State, user.State) && Helpers.CityMatches(s.School.City, user.City)))
+                    .ToList();
+            }
+            else
+            {
+                if (!string.IsNullOrWhiteSpace(filter.State))
+                {
+                    students = students.Where(s => Helpers.StateMatches(s.School?.State, filter.State)).ToList();
+                }
+
+                if (!string.IsNullOrWhiteSpace(filter.City))
+                {
+                    students = students.Where(s => Helpers.CityMatches(s.School?.City, filter.City)).ToList();
+                }
+            }
+
             var totalStudents = students.Count;
 
             var studentsLastMonthCount = students.Count(s => s.CreatedAt >= firstDayOfLastMonth && s.CreatedAt <= lastDayOfLastMonth);
 
-            int? totalCities = access.IncludeGeographicFields
-                ? await _appDbContext.Schools.Select(s => s.City).Distinct().CountAsync()
-                : null;
-            int? totalCitiesThisMonth = access.IncludeGeographicFields
-                ? await _appDbContext.Schools
+            int? totalCities = null;
+            int? totalCitiesThisMonth = null;
+            if (access.IncludeGeographicFields)
+            {
+                var scopedSchools = await _appDbContext.Schools.AsNoTracking().ToListAsync();
+                if (!_tenantContext.IsPrivatePlan && !isAdmin)
+                {
+                    scopedSchools = scopedSchools
+                        .Where(s => Helpers.StateMatches(s.State, user.State) && Helpers.CityMatches(s.City, user.City))
+                        .ToList();
+                }
+
+                totalCities = scopedSchools.Select(s => s.City).Distinct().Count();
+                totalCitiesThisMonth = scopedSchools
                     .Where(s => s.CreatedAt >= firstDayOfThisMonth && s.CreatedAt <= today)
-                    .Select(s => s.City).Distinct().CountAsync()
-                : null;
+                    .Select(s => s.City).Distinct().Count();
+            }
 
             var filteredStudentIds = students.Select(s => s.ID).ToList();
 

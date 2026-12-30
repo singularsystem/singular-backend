@@ -15,4 +15,8 @@ public class LoginRequest
 
     [Display(Name = "Lembrar-me")]
     public bool RememberMe { get; set; }
+
+    public string? MfaCode { get; set; }
+
+    public string? RecoveryCode { get; set; }
 }

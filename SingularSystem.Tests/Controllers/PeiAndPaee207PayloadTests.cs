@@ -81,14 +81,14 @@ public class PeiAndPaee207PayloadTests
         return new AppDbContext(opts);
     }
 
-    private static void AttachUser(ControllerBase controller, string userId)
+    private static void AttachUser(ControllerBase controller, string userId, string tenantId = "t1")
     {
         controller.ControllerContext = new ControllerContext
         {
             HttpContext = new DefaultHttpContext
             {
                 RequestServices = new ServiceCollection()
-                    .AddSingleton<ITenantContext>(new FakeTenantContext("t1"))
+                    .AddSingleton<ITenantContext>(new FakeTenantContext(tenantId))
                     .AddSingleton<IStudentAccessPolicy>(new StudentAccessPolicy())
                     .BuildServiceProvider(),
                 User = new ClaimsPrincipal(new ClaimsIdentity(new[]
@@ -133,7 +133,7 @@ public class PeiAndPaee207PayloadTests
             new FakeSignatureService(throwException),
             new FakeUserManager(user, new List<string> { "Teacher" }),
             new FakeTenantContext("t1"));
-        AttachUser(controller, user.Id);
+        AttachUser(controller, user.Id, "t1");
 
         var result = await controller.GetPEI(pei.ID);
         var obj = Assert.IsType<ObjectResult>(result);
@@ -188,7 +188,7 @@ public class PeiAndPaee207PayloadTests
             new FakeSignatureService(throwException),
             new FakeUserSummaryFactory(),
             new FakeTenantContext("t2"));
-        AttachUser(controller, user.Id);
+        AttachUser(controller, user.Id, "t2");
 
         var result = await controller.GetPAEE(paee.ID);
         var obj = Assert.IsType<ObjectResult>(result);

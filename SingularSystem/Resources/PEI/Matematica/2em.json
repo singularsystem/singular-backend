@@ -1,0 +1,34 @@
+{
+  "subject": "Matemática",
+  "serie": "2º Ano - Ensino Médio",
+  "questions": [
+    {
+      "id": "EM13MAT304",
+      "tipo": "Funções Exponenciais",
+      "pergunta": "Resolve e elabora problemas envolvendo funções exponenciais em contextos de crescimento ou decaimento?",
+      "sugestaoNao": "Explorar sequências concretas de dobra (ex.: papel dobrado, juros) em tabela antes da notação algébrica.",
+      "sugestaoSimComMediacao": "Permitir tabela de potências de apoio e visualização gráfica comparando crescimento linear e exponencial."
+    },
+    {
+      "id": "EM13MAT307",
+      "tipo": "Geometria Plana e Espacial",
+      "pergunta": "Emprega diferentes métodos para obtenção de áreas e volumes de sólidos geométricos em contextos reais?",
+      "sugestaoNao": "Usar embalagens reais, planificações manipuláveis e formulário visual de áreas e volumes.",
+      "sugestaoSimComMediacao": "Segmentar o problema em: identificar figura, listar medidas, escolher fórmula e calcular."
+    },
+    {
+      "id": "EM13MAT310",
+      "tipo": "Contagem e Probabilidade",
+      "pergunta": "Resolve problemas de contagem e probabilidade usando árvores de possibilidades ou tabelas?",
+      "sugestaoNao": "Representar todas as combinações com diagramas de árvore ou listagem organizada antes das fórmulas.",
+      "sugestaoSimComMediacao": "Apoiar a interpretação de 'e' (multiplicação) e 'ou' (soma) com exemplos concretos."
+    },
+    {
+      "id": "EM13MAT306",
+      "tipo": "Trigonometria",
+      "pergunta": "Resolve problemas com razões trigonométricas no triângulo retângulo em aplicações práticas?",
+      "sugestaoNao": "Fornecer cartão visual com cateto oposto, adjacente e hipotenusa identificados por cores.",
+      "sugestaoSimComMediacao": "Associar os ângulos notáveis a tabela de consulta e exercícios com desenhos claros."
+    }
+  ]
+}

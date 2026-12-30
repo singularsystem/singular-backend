@@ -25,7 +25,10 @@ namespace SingularSystem.Jobs
         int AnonymizedBlockedPurchases,
         int RemovedTrialQuotaReservations,
         int FailedBatches,
-        bool HadFailures);
+        bool HadFailures,
+        int RemovedOperationalLogs = 0,
+        int RemovedNotifications = 0,
+        int AnonymizedExpiredStudents = 0);
 
     public interface IRetentionCleanupJob
     {
@@ -51,6 +54,7 @@ namespace SingularSystem.Jobs
         private readonly ICheckoutAuditTrailService? _auditTrail;
         private readonly ILogger<RetentionCleanupJob> _logger;
         private readonly TimeProvider _timeProvider;
+        private readonly IOptionsMonitor<RetentionPolicyOptions>? _lgpdRetentionOptions;
 
         /// <summary>
         /// Hook opcional para injeção de falha controlada antes do commit de um lote específico (Property 30).
@@ -63,13 +67,15 @@ namespace SingularSystem.Jobs
             IOptionsMonitor<CheckoutOptions> optionsMonitor,
             ICheckoutAuditTrailService? auditTrail = null,
             ILogger<RetentionCleanupJob>? logger = null,
-            TimeProvider? timeProvider = null)
+            TimeProvider? timeProvider = null,
+            IOptionsMonitor<RetentionPolicyOptions>? lgpdRetentionOptions = null)
         {
             _db = db ?? throw new ArgumentNullException(nameof(db));
             _optionsMonitor = optionsMonitor ?? throw new ArgumentNullException(nameof(optionsMonitor));
             _auditTrail = auditTrail;
             _logger = logger ?? NullLogger<RetentionCleanupJob>.Instance;
             _timeProvider = timeProvider ?? TimeProvider.System;
+            _lgpdRetentionOptions = lgpdRetentionOptions;
         }
 
         public async Task ExecuteAsync(CancellationToken cancellationToken = default)
@@ -234,6 +240,105 @@ namespace SingularSystem.Jobs
                 },
                 cancellationToken);
 
+            var removedOperationalLogs = 0;
+            var removedNotifications = 0;
+            var anonymizedExpiredStudents = 0;
+
+            if (_lgpdRetentionOptions is not null)
+            {
+                var lgpd = _lgpdRetentionOptions.CurrentValue ?? new RetentionPolicyOptions();
+                var lgpdBatchSize = Math.Max(1, lgpd.BatchSize);
+                var lgpdMaxBatches = Math.Max(1, lgpd.MaxBatchesPerRun);
+
+                var logsCutoff = now.AddDays(-Math.Max(1, lgpd.LogsRetentionDays));
+                removedOperationalLogs = await ProcessEntityBatchesAsync(
+                    entityName: "OperationalLog",
+                    batchSize: lgpdBatchSize,
+                    maxBatches: lgpdMaxBatches,
+                    selectBatchAsync: async (ct) =>
+                    {
+                        return await _db.Logs
+                            .Where(l =>
+                                l.Source != CheckoutAuditTrailService.LogSource &&
+                                l.CreatedAt <= logsCutoff)
+                            .OrderBy(l => l.CreatedAt)
+                            .ThenBy(l => l.ID)
+                            .Take(lgpdBatchSize)
+                            .ToListAsync(ct);
+                    },
+                    applyBatch: batch => _db.Logs.RemoveRange(batch),
+                    onBatchFailed: (batchNum, ex) =>
+                    {
+                        failedBatches++;
+                        failures.Add($"OperationalLog#batch{batchNum}:{ex.GetType().Name}");
+                    },
+                    cancellationToken);
+
+                var notificationsCutoff = now.AddDays(-Math.Max(1, lgpd.NotificationsRetentionDays));
+                removedNotifications = await ProcessEntityBatchesAsync(
+                    entityName: nameof(Notification),
+                    batchSize: lgpdBatchSize,
+                    maxBatches: lgpdMaxBatches,
+                    selectBatchAsync: async (ct) =>
+                    {
+                        return await _db.Notifications
+                            .Where(n => n.CreatedAt <= notificationsCutoff)
+                            .OrderBy(n => n.CreatedAt)
+                            .ThenBy(n => n.ID)
+                            .Take(lgpdBatchSize)
+                            .ToListAsync(ct);
+                    },
+                    applyBatch: batch => _db.Notifications.RemoveRange(batch),
+                    onBatchFailed: (batchNum, ex) =>
+                    {
+                        failedBatches++;
+                        failures.Add($"{nameof(Notification)}#batch{batchNum}:{ex.GetType().Name}");
+                    },
+                    cancellationToken);
+
+                if (lgpd.EnableStudentAutoAnonymization)
+                {
+                    var studentCutoff = now.AddDays(-Math.Max(1, lgpd.DeactivatedStudentRetentionDays));
+                    anonymizedExpiredStudents = await ProcessEntityBatchesAsync(
+                        entityName: "ExpiredStudentAnonymization",
+                        batchSize: lgpdBatchSize,
+                        maxBatches: lgpdMaxBatches,
+                        selectBatchAsync: async (ct) =>
+                        {
+                            return await _db.Students
+                                .IgnoreQueryFilters()
+                                .Where(s =>
+                                    !s.IsActive &&
+                                    s.DeactivatedAt != null &&
+                                    s.DeactivatedAt <= studentCutoff &&
+                                    s.FullName != "Titular Anonimizado (LGPD)")
+                                .OrderBy(s => s.DeactivatedAt)
+                                .ThenBy(s => s.ID)
+                                .Take(lgpdBatchSize)
+                                .ToListAsync(ct);
+                        },
+                        applyBatch: batch =>
+                        {
+                            foreach (var s in batch)
+                            {
+                                s.FullName = "Titular Anonimizado (LGPD)";
+                                s.CPF = null;
+                                s.RG = null;
+                                s.SUSCard = null;
+                                s.Address = "Anonimizado";
+                                s.NameOfPersonResponsible = "Anonimizado";
+                                s.UpdatedAt = now;
+                            }
+                        },
+                        onBatchFailed: (batchNum, ex) =>
+                        {
+                            failedBatches++;
+                            failures.Add($"ExpiredStudentAnonymization#batch{batchNum}:{ex.GetType().Name}");
+                        },
+                        cancellationToken);
+                }
+            }
+
             var summary = new RetentionCleanupSummary(
                 RemovedRefundRecords: removedRefunds,
                 RemovedRefundSeriesAlerts: removedAlerts,
@@ -241,7 +346,10 @@ namespace SingularSystem.Jobs
                 AnonymizedBlockedPurchases: anonymizedBlocked,
                 RemovedTrialQuotaReservations: removedReservations,
                 FailedBatches: failedBatches,
-                HadFailures: failedBatches > 0);
+                HadFailures: failedBatches > 0,
+                RemovedOperationalLogs: removedOperationalLogs,
+                RemovedNotifications: removedNotifications,
+                AnonymizedExpiredStudents: anonymizedExpiredStudents);
 
             await RecordCleanupDiagnosticAsync(summary, failures, cancellationToken);
             return summary;

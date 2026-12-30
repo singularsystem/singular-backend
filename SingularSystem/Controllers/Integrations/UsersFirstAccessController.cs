@@ -207,6 +207,24 @@ namespace SingularSystem.Controllers
                 }
             }
 
+            if (!isAdmin && _emailRateLimiter is not null)
+            {
+                var limitKey = callerEmail ?? callerId;
+                if (!_emailRateLimiter.TryAcquire(limitKey.Trim().ToLowerInvariant(), out var retryAfter))
+                {
+                    var seconds = Math.Clamp((int)Math.Ceiling(retryAfter.TotalSeconds), 1, 3600);
+                    if (Response is not null)
+                    {
+                        Response.Headers.RetryAfter = seconds.ToString(CultureInfo.InvariantCulture);
+                    }
+                    return StatusCode(StatusCodes.Status429TooManyRequests, new ApiResponse<object>
+                    {
+                        Success = false,
+                        Message = "Muitas solicitações para este e-mail. Aguarde antes de tentar novamente."
+                    });
+                }
+            }
+
             var (found, error) = await _provisioningService.ResendFirstAccessAsync(requestedTarget, cancellationToken);
             if (!found)
             {
@@ -230,6 +248,7 @@ namespace SingularSystem.Controllers
         /// </summary>
         [HttpPost("complete-first-access")]
         [AllowAnonymous]
+        [EnableRateLimiting("auth-token-submit")]
         public async Task<IActionResult> CompleteFirstAccess([FromBody] CompleteFirstAccessRequest request)
         {
             if (_userManager is null)

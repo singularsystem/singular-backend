@@ -14,6 +14,7 @@ using SingularSystem.Integrations.Checkout;
 using SingularSystem.Jobs;
 using SingularSystem.Models.Entities;
 using SingularSystem.Models.Enums;
+using SingularSystem.Security;
 
 namespace SingularSystem.Services
 {
@@ -35,6 +36,7 @@ namespace SingularSystem.Services
         private readonly ILogger<ProvisioningService> _logger;
         private readonly IRoleProvisioningRule _roleProvisioningRule;
         private readonly CheckoutOptions _checkoutOptions;
+        private readonly CheckoutPayloadProtector? _payloadProtector;
 
         public ProvisioningService(
             AppDbContext db,
@@ -44,7 +46,8 @@ namespace SingularSystem.Services
             ICheckoutJobScheduler jobScheduler,
             ILogger<ProvisioningService> logger,
             IRoleProvisioningRule? roleProvisioningRule = null,
-            IOptions<CheckoutOptions>? checkoutOptions = null)
+            IOptions<CheckoutOptions>? checkoutOptions = null,
+            CheckoutPayloadProtector? payloadProtector = null)
         {
             _db = db ?? throw new ArgumentNullException(nameof(db));
             _userManager = userManager ?? throw new ArgumentNullException(nameof(userManager));
@@ -54,6 +57,7 @@ namespace SingularSystem.Services
             _logger = logger ?? throw new ArgumentNullException(nameof(logger));
             _roleProvisioningRule = roleProvisioningRule ?? new RoleProvisioningRule();
             _checkoutOptions = checkoutOptions?.Value ?? new CheckoutOptions();
+            _payloadProtector = payloadProtector;
         }
 
         public Task<ProvisioningTransactionResult> ProvisionApprovedOrderInTransactionAsync(
@@ -226,9 +230,46 @@ namespace SingularSystem.Services
             else
             {
                 // === FLUXO 2: Upgrade ou Reativação de conta existente (Req 4.3, 6.6) ===
+                if (!string.IsNullOrWhiteSpace(existingUser.TenantId) &&
+                    !string.Equals(existingUser.TenantId, existingUser.Id, StringComparison.Ordinal))
+                {
+                    throw new CheckoutNonTransientException(
+                        "SUBORDINATE_ACCOUNT_FORBIDDEN",
+                        "Contas subordinadas a uma escola não podem alterar ou criar assinatura própria.");
+                }
+
+                var preCheckRoles = await _userManager.GetRolesAsync(existingUser);
+                if (preCheckRoles.Any(r => r.Equals("Admin", StringComparison.OrdinalIgnoreCase)))
+                {
+                    throw new CheckoutNonTransientException(
+                        "ADMIN_ACCOUNT_FORBIDDEN",
+                        "Contas administrativas da plataforma não podem ser alteradas por webhook de checkout.");
+                }
+
                 var tenantId = string.IsNullOrWhiteSpace(existingUser.TenantId)
                     ? existingUser.Id
                     : existingUser.TenantId;
+
+                var existingSubscription = await _db.PlanSubscriptions
+                    .Where(s => s.TenantId == tenantId)
+                    .OrderByDescending(s => s.CreatedAt)
+                    .FirstOrDefaultAsync(cancellationToken);
+
+                var isPublicNetworkRole = preCheckRoles.Any(r =>
+                    r.Equals("Secretary", StringComparison.OrdinalIgnoreCase) ||
+                    r.Equals("MunicipalManager", StringComparison.OrdinalIgnoreCase) ||
+                    r.Equals("Principal", StringComparison.OrdinalIgnoreCase) ||
+                    r.Equals("Coordinator", StringComparison.OrdinalIgnoreCase) ||
+                    r.Equals("SocialWork", StringComparison.OrdinalIgnoreCase));
+
+                if (string.IsNullOrWhiteSpace(existingUser.TenantId) &&
+                    existingSubscription is null &&
+                    isPublicNetworkRole)
+                {
+                    throw new CheckoutNonTransientException(
+                        "PUBLIC_ACCOUNT_CONVERSION_FORBIDDEN",
+                        "Contas da rede pública não podem ser convertidas em assinatura privada via checkout.");
+                }
 
                 if (string.IsNullOrWhiteSpace(existingUser.TenantId))
                 {
@@ -248,11 +289,6 @@ namespace SingularSystem.Services
                         "ProvisioningService: usuário inativo {UserId} reativado por nova compra.",
                         existingUser.Id);
                 }
-
-                var existingSubscription = await _db.PlanSubscriptions
-                    .Where(s => s.TenantId == tenantId)
-                    .OrderByDescending(s => s.CreatedAt)
-                    .FirstOrDefaultAsync(cancellationToken);
 
                 var wasReactivated = existingSubscription?.Status == SubscriptionStatus.Suspended;
                 var isSamePlanContinuation = false;
@@ -362,6 +398,9 @@ namespace SingularSystem.Services
                 }
 
                 var firstAccessToken = await _userManager.GeneratePasswordResetTokenAsync(user);
+                var queuedToken = _payloadProtector is not null
+                    ? _payloadProtector.ProtectToken(firstAccessToken)
+                    : firstAccessToken;
 
                 _jobScheduler.EnqueueEmail(new CheckoutEmailDispatchRequest(
                     Gateway: checkoutEvent.Gateway,
@@ -373,7 +412,7 @@ namespace SingularSystem.Services
                     ActivatedAtUtc: result.ActivatedAtUtc,
                     QuotaDocuments: result.QuotaDocuments,
                     MaxUsers: result.MaxUsers,
-                    FirstAccessToken: firstAccessToken,
+                    FirstAccessToken: queuedToken,
                     AuditEventId: auditEventId));
             }
             else if (result.WasReactivated)
@@ -443,6 +482,9 @@ namespace SingularSystem.Services
             // Req 4.3, 5.5, 5.8: invalida tokens anteriores antes de emitir o novo token de uso único
             await _userManager.UpdateSecurityStampAsync(user);
             var freshToken = await _userManager.GeneratePasswordResetTokenAsync(user);
+            var queuedFreshToken = _payloadProtector is not null
+                ? _payloadProtector.ProtectToken(freshToken)
+                : freshToken;
             var orderCorrelation = sub?.ExternalPaymentId ?? $"resend-{user.Id}";
 
             _jobScheduler.EnqueueEmail(new CheckoutEmailDispatchRequest(
@@ -455,7 +497,7 @@ namespace SingularSystem.Services
                 ActivatedAtUtc: sub?.StartDate ?? DateTime.UtcNow,
                 QuotaDocuments: sub?.QuotaDocuments,
                 MaxUsers: sub?.MaxUsers,
-                FirstAccessToken: freshToken,
+                FirstAccessToken: queuedFreshToken,
                 ResendNonce: Guid.NewGuid().ToString("N")));
 
             return (true, null);

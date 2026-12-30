@@ -1,6 +1,7 @@
 ﻿using SingularSystem.Domain.Audit;
 using SingularSystem.Domain.Idempotency;
 using SingularSystem.Domain.Plans;
+using SingularSystem.Domain.Privacy;
 using SingularSystem.Infrastructure.Interceptors;
 using SingularSystem.Interfaces;
 using SingularSystem.Models;
@@ -133,6 +134,12 @@ namespace SingularSystem.Models.Entities
         public DbSet<AdminAuditEvent> AdminAuditEvents { get; set; }
         public DbSet<AdminIdempotencyKey> AdminIdempotencyKeys { get; set; }
 
+        // Etapa 5 — Auditoria de Segurança e Acessos Clínicos
+        public DbSet<SecurityAuditEvent> SecurityAuditEvents { get; set; }
+
+        // Etapa 6 — Consentimento Parental / Base Legal (LGPD Art. 14)
+        public DbSet<GuardianConsentRecord> GuardianConsentRecords { get; set; }
+
         private static void ApplySoftDeleteQueryFilter<TEntity>(ModelBuilder modelBuilder)
         where TEntity : class, ISoftDelete
         {
@@ -263,17 +270,35 @@ namespace SingularSystem.Models.Entities
             {
                 entity.HasQueryFilter(s => s.IsActive);
 
-                entity.HasIndex(s => s.CPF)
+                entity.HasIndex(s => new { s.TenantId, s.CPF })
+                      .HasDatabaseName("IX_Students_TenantId_CPF_Private")
                       .IsUnique()
-                      .HasFilter("[CPF] IS NOT NULL AND [CPF] <> '' AND [IsActive] = 1");
+                      .HasFilter("[TenantId] IS NOT NULL AND [CPF] IS NOT NULL AND [CPF] <> '' AND [IsActive] = 1");
+
+                entity.HasIndex(s => s.CPF)
+                      .HasDatabaseName("IX_Students_CPF_Public")
+                      .IsUnique()
+                      .HasFilter("[TenantId] IS NULL AND [CPF] IS NOT NULL AND [CPF] <> '' AND [IsActive] = 1");
+
+                entity.HasIndex(s => new { s.TenantId, s.SUSCard })
+                      .HasDatabaseName("IX_Students_TenantId_SUSCard_Private")
+                      .IsUnique()
+                      .HasFilter("[TenantId] IS NOT NULL AND [SUSCard] IS NOT NULL AND [SUSCard] <> '' AND [IsActive] = 1");
 
                 entity.HasIndex(s => s.SUSCard)
+                      .HasDatabaseName("IX_Students_SUSCard_Public")
                       .IsUnique()
-                      .HasFilter("[SUSCard] IS NOT NULL AND [SUSCard] <> '' AND [IsActive] = 1");
+                      .HasFilter("[TenantId] IS NULL AND [SUSCard] IS NOT NULL AND [SUSCard] <> '' AND [IsActive] = 1");
+
+                entity.HasIndex(s => new { s.TenantId, s.RG })
+                      .HasDatabaseName("IX_Students_TenantId_RG_Private")
+                      .IsUnique()
+                      .HasFilter("[TenantId] IS NOT NULL AND [RG] IS NOT NULL AND [RG] <> '' AND [IsActive] = 1");
 
                 entity.HasIndex(s => s.RG)
-                    .IsUnique()
-                    .HasFilter("[RG] IS NOT NULL AND [RG] <> '' AND [IsActive] = 1");
+                      .HasDatabaseName("IX_Students_RG_Public")
+                      .IsUnique()
+                      .HasFilter("[TenantId] IS NULL AND [RG] IS NOT NULL AND [RG] <> '' AND [IsActive] = 1");
 
                 modelBuilder.Entity<Student>()
                     .HasOne(s => s.School)
@@ -1023,6 +1048,49 @@ namespace SingularSystem.Models.Entities
 
                 entity.HasIndex(e => new { e.TenantId, e.OccurredAtUtc });
                 entity.HasIndex(e => e.OccurredAtUtc);
+            });
+
+            modelBuilder.Entity<SecurityAuditEvent>(entity =>
+            {
+                entity.ToTable("SecurityAuditEvents");
+                entity.HasKey(e => e.Id);
+                entity.Property(e => e.TimestampUtc).IsRequired();
+                entity.Property(e => e.EventType).IsRequired().HasMaxLength(64);
+                entity.Property(e => e.Outcome).IsRequired().HasMaxLength(32);
+                entity.Property(e => e.ActorUserId).HasMaxLength(64);
+                entity.Property(e => e.ActorRole).HasMaxLength(64);
+                entity.Property(e => e.TenantId).HasMaxLength(64);
+                entity.Property(e => e.TargetEntityType).HasMaxLength(64);
+                entity.Property(e => e.TargetEntityId).HasMaxLength(128);
+                entity.Property(e => e.HttpMethod).HasMaxLength(16);
+                entity.Property(e => e.Path).HasMaxLength(256);
+                entity.Property(e => e.IpAddress).HasMaxLength(64);
+                entity.Property(e => e.UserAgent).HasMaxLength(256);
+                entity.Property(e => e.CorrelationId).HasMaxLength(64);
+                entity.Property(e => e.DetailsJson).HasMaxLength(2000);
+
+                entity.HasIndex(e => e.TimestampUtc);
+                entity.HasIndex(e => new { e.EventType, e.TimestampUtc });
+                entity.HasIndex(e => new { e.ActorUserId, e.TimestampUtc });
+                entity.HasIndex(e => new { e.TenantId, e.TimestampUtc });
+            });
+
+            modelBuilder.Entity<GuardianConsentRecord>(entity =>
+            {
+                entity.ToTable("GuardianConsentRecords");
+                entity.HasKey(e => e.Id);
+                entity.Property(e => e.TenantId).HasMaxLength(64);
+                entity.Property(e => e.LegalBasis).IsRequired().HasMaxLength(64);
+                entity.Property(e => e.GuardianName).IsRequired().HasMaxLength(200);
+                entity.Property(e => e.GuardianRelationship).IsRequired().HasMaxLength(64);
+                entity.Property(e => e.GuardianDocumentHash).IsRequired().HasMaxLength(128);
+                entity.Property(e => e.ConsentTermVersion).IsRequired().HasMaxLength(32);
+                entity.Property(e => e.RevocationReason).HasMaxLength(500);
+                entity.Property(e => e.RecordedByUserId).IsRequired().HasMaxLength(64);
+                entity.Property(e => e.RecordedFromIp).HasMaxLength(64);
+
+                entity.HasIndex(e => new { e.StudentId, e.GrantedAtUtc });
+                entity.HasIndex(e => new { e.TenantId, e.StudentId });
             });
 
             modelBuilder.Entity<AdminIdempotencyKey>(entity =>

@@ -34,14 +34,19 @@ public class S3IssuerLogoStore : IIssuerLogoStore
         using var client = S3ClientFactory.CreateClient(_configuration);
         using var stream = new MemoryStream(logo.Data);
 
+        var disablePayloadSigning = S3ClientFactory.IsCustomServiceUrl(_configuration);
         var putRequest = new PutObjectRequest
         {
             BucketName = _bucketName,
             Key = objectKey,
             InputStream = stream,
             ContentType = logo.ContentType,
-            DisablePayloadSigning = S3ClientFactory.IsCustomServiceUrl(_configuration)
+            DisablePayloadSigning = disablePayloadSigning
         };
+        if (!disablePayloadSigning)
+        {
+            putRequest.ServerSideEncryptionMethod = ServerSideEncryptionMethod.AES256;
+        }
 
         await client.PutObjectAsync(putRequest, ct);
         _cache?.Set(CacheKeyPrefix + objectKey, logo.Data, new MemoryCacheEntryOptions
@@ -108,5 +113,29 @@ public class S3IssuerLogoStore : IIssuerLogoStore
         };
 
         return client.GetPreSignedURL(request);
+    }
+
+    public async Task DeleteAsync(string objectKey, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(objectKey))
+        {
+            return;
+        }
+
+        _cache?.Remove(CacheKeyPrefix + objectKey);
+
+        try
+        {
+            using var client = S3ClientFactory.CreateClient(_configuration);
+            await client.DeleteObjectAsync(new DeleteObjectRequest
+            {
+                BucketName = _bucketName,
+                Key = objectKey
+            }, ct);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Falha ao remover logotipo {ObjectKey} do S3.", objectKey);
+        }
     }
 }

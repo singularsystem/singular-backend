@@ -208,12 +208,65 @@ namespace SingularSystem.Controllers
         }
 
         [HttpGet("{documentId}/pdf")]
+        [SingularSystem.Filters.ClinicalAccessAudited("ClinicalPdf", "documentId")]
         public Task<IActionResult> ViewDocumentPdf(Guid documentId, [FromQuery] string? profile = null, CancellationToken cancellationToken = default)
             => HandleDocumentAsync(documentId, profile, download: false, cancellationToken);
 
         [HttpGet("{documentId}/download")]
+        [SingularSystem.Filters.ClinicalAccessAudited("ClinicalPdfDownload", "documentId")]
         public Task<IActionResult> DownloadDocument(Guid documentId, [FromQuery] string? profile = null, CancellationToken cancellationToken = default)
             => HandleDocumentAsync(documentId, profile, download: true, cancellationToken);
+
+        private async Task<(bool Allowed, IActionResult? ErrorResult, ApplicationUser? User, string State, string City)> ResolveManagementListScopeAsync(
+            string state,
+            string city)
+        {
+            if (string.IsNullOrWhiteSpace(CurrentUserId))
+            {
+                return (false, Unauthorized(), null, string.Empty, string.Empty);
+            }
+
+            var user = await _userManager.FindByIdAsync(CurrentUserId);
+            if (user == null)
+            {
+                return (false, Unauthorized(), null, string.Empty, string.Empty);
+            }
+
+            var roles = await _userManager.GetRolesAsync(user);
+            var isAdmin = roles.Contains("Admin");
+            var isPrivatePlan = TenantContext?.IsPrivatePlan == true;
+
+            if (!isPrivatePlan && !isAdmin)
+            {
+                if (user.SchoolID.HasValue && (string.IsNullOrWhiteSpace(user.City) || string.IsNullOrWhiteSpace(user.State)))
+                {
+                    var userSchool = await _appDbContext.Schools.FindAsync(user.SchoolID.Value);
+                    if (userSchool != null)
+                    {
+                        if (string.IsNullOrWhiteSpace(user.City)) user.City = userSchool.City;
+                        if (string.IsNullOrWhiteSpace(user.State)) user.State = userSchool.State;
+                    }
+                }
+
+                if (string.IsNullOrWhiteSpace(user.State) || string.IsNullOrWhiteSpace(user.City))
+                {
+                    return (
+                        false,
+                        StatusCode(StatusCodes.Status403Forbidden, new ApiResponse<object>
+                        {
+                            Success = false,
+                            Message = "Usuário sem escopo geográfico configurado para acessar este relatório."
+                        }),
+                        user,
+                        string.Empty,
+                        string.Empty);
+                }
+
+                return (true, null, user, user.State, user.City);
+            }
+
+            return (true, null, user, state, city);
+        }
 
         private async Task<IActionResult> HandleStudentsListAsync(
             string state,
@@ -225,7 +278,12 @@ namespace SingularSystem.Controllers
         {
             try
             {
-                var tenantId = await ResolveTenantIdAsync();
+                var scope = await ResolveManagementListScopeAsync(state, city);
+                if (!scope.Allowed) return scope.ErrorResult!;
+                state = scope.State;
+                city = scope.City;
+
+                var tenantId = await ResolveTenantIdAsync(scope.User);
                 var countingKey = CountingKeyBuilder.NormalizeManagementListKey("students", new Dictionary<string, string?>
                 {
                     ["state"] = state,
@@ -273,6 +331,7 @@ namespace SingularSystem.Controllers
         }
 
         [HttpGet("students/pdf")]
+        [SingularSystem.Filters.ClinicalAccessAudited("StudentsListPdf")]
         public Task<IActionResult> ViewStudentsList(
             [FromQuery] string state = "",
             [FromQuery] string city = "",
@@ -282,6 +341,7 @@ namespace SingularSystem.Controllers
             => HandleStudentsListAsync(state, city, schoolID, serie, download: false, cancellationToken);
 
         [HttpGet("students/download")]
+        [SingularSystem.Filters.ClinicalAccessAudited("StudentsListPdfDownload")]
         public Task<IActionResult> DownloadStudentsList(
             [FromQuery] string state = "",
             [FromQuery] string city = "",
@@ -301,7 +361,12 @@ namespace SingularSystem.Controllers
         {
             try
             {
-                var tenantId = await ResolveTenantIdAsync();
+                var scope = await ResolveManagementListScopeAsync(state, city);
+                if (!scope.Allowed) return scope.ErrorResult!;
+                state = scope.State;
+                city = scope.City;
+
+                var tenantId = await ResolveTenantIdAsync(scope.User);
                 var countingKey = CountingKeyBuilder.NormalizeManagementListKey("reports-aee", new Dictionary<string, string?>
                 {
                     ["state"] = state,
@@ -349,7 +414,9 @@ namespace SingularSystem.Controllers
             }
         }
 
+        [Authorize(Policy = "ReportAeeAccess")]
         [HttpGet("reports-aee/pdf")]
+        [SingularSystem.Filters.ClinicalAccessAudited("ReportsAeePdf")]
         public Task<IActionResult> ViewReportsAEEList(
             [FromQuery] string state = "",
             [FromQuery] string city = "",
@@ -359,7 +426,9 @@ namespace SingularSystem.Controllers
             CancellationToken cancellationToken = default)
             => HandleReportsAEEListAsync(state, city, schoolID, disability, disorder, download: false, cancellationToken);
 
+        [Authorize(Policy = "ReportAeeAccess")]
         [HttpGet("reports-aee/download")]
+        [SingularSystem.Filters.ClinicalAccessAudited("ReportsAeePdfDownload")]
         public Task<IActionResult> DownloadReportsAEEList(
             [FromQuery] string state = "",
             [FromQuery] string city = "",
@@ -382,15 +451,11 @@ namespace SingularSystem.Controllers
         {
             try
             {
-                var user = await _userManager.FindByIdAsync(CurrentUserId);
-                if (user == null) return Unauthorized();
-
-                var roles = await _userManager.GetRolesAsync(user);
-                if (roles.Contains("Secretary"))
-                {
-                    state = user.State ?? "";
-                    city = user.City ?? "";
-                }
+                var scope = await ResolveManagementListScopeAsync(state, city);
+                if (!scope.Allowed) return scope.ErrorResult!;
+                state = scope.State;
+                city = scope.City;
+                var user = scope.User;
 
                 var tenantId = await ResolveTenantIdAsync(user);
                 var countingKey = CountingKeyBuilder.NormalizeManagementListKey("case-studies-tracking", new Dictionary<string, string?>
@@ -472,15 +537,11 @@ namespace SingularSystem.Controllers
         {
             try
             {
-                var user = await _userManager.FindByIdAsync(CurrentUserId);
-                if (user == null) return Unauthorized();
-
-                var roles = await _userManager.GetRolesAsync(user);
-                if (roles.Contains("Secretary"))
-                {
-                    state = user.State ?? "";
-                    city = user.City ?? "";
-                }
+                var scope = await ResolveManagementListScopeAsync(state, city);
+                if (!scope.Allowed) return scope.ErrorResult!;
+                state = scope.State;
+                city = scope.City;
+                var user = scope.User;
 
                 var tenantId = await ResolveTenantIdAsync(user);
                 var countingKey = CountingKeyBuilder.NormalizeManagementListKey("biopsychosocial-tracking", new Dictionary<string, string?>

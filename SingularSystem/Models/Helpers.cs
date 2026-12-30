@@ -138,7 +138,6 @@ namespace SingularSystem.Models
 
         public static bool StateMatches(string? state1, string? state2)
         {
-            if (string.IsNullOrWhiteSpace(state1) && string.IsNullOrWhiteSpace(state2)) return true;
             if (string.IsNullOrWhiteSpace(state1) || string.IsNullOrWhiteSpace(state2)) return false;
 
             var fullState1 = GetFullStateName(state1);
@@ -149,7 +148,6 @@ namespace SingularSystem.Models
 
         public static bool CityMatches(string? city1, string? city2)
         {
-            if (string.IsNullOrWhiteSpace(city1) && string.IsNullOrWhiteSpace(city2)) return true;
             if (string.IsNullOrWhiteSpace(city1) || string.IsNullOrWhiteSpace(city2)) return false;
 
             return string.Equals(city1.Trim(), city2.Trim(), StringComparison.OrdinalIgnoreCase);

@@ -25,6 +25,8 @@ namespace SingularSystem.DTOs.Users
         public string? SchoolName { get; set; }
         public string Status { get; set; }
         public bool MustChangePassword { get; set; }
+        public bool TwoFactorEnabled { get; set; }
+        public bool MfaSetupRequired { get; set; }
         public DateTime? LastLogin { get; set; }
         public string? LocalLastLogin => LastLogin?.ToBrazilianTime().ToString("dd/MM/yyyy HH:mm", new CultureInfo("pt-BR"));
         public DateTime CreatedAt { get; set; }

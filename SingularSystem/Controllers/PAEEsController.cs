@@ -1,4 +1,5 @@
-﻿using SingularSystem.Domain.Tenancy;
+﻿using SingularSystem.Authorization;
+using SingularSystem.Domain.Tenancy;
 using SingularSystem.DTOs.Requests;
 using SingularSystem.DTOs.Responses;
 using SingularSystem.Interfaces;
@@ -92,6 +93,8 @@ namespace SingularSystem.Controllers
 
             if (!isAdmin)
             {
+                query = query.Where(p => p.Student != null && (p.Student.TenantId == null || p.Student.TenantId == ""));
+
                 if (isTeacher)
                 {
                     query = query.Where(p => p.UserID == CurrentUserId || 
@@ -178,7 +181,9 @@ namespace SingularSystem.Controllers
                     return ValidationProblem();
                 }
 
-                var student = await _appDbContext.Students.FirstOrDefaultAsync(temp => temp.ID == model.StudentID);
+                var student = await _appDbContext.Students
+                    .Include(s => s.School)
+                    .FirstOrDefaultAsync(temp => temp.ID == model.StudentID);
 
                 if (student == null)
                 {
@@ -187,6 +192,25 @@ namespace SingularSystem.Controllers
                         Success = false,
                         Message = $"Estudante com ID {model.StudentID} não foi encontrado!"
                     });
+                }
+
+                var currentUser = await _userManager.FindByIdAsync(CurrentUserId);
+                if (currentUser == null) return Unauthorized();
+                var currentRoles = await _userManager.GetRolesAsync(currentUser);
+                if (!HasStudentAccess(currentUser, student, currentRoles))
+                {
+                    return StatusCode(StatusCodes.Status403Forbidden, DocumentAccessDenied.Body());
+                }
+
+                if (model.PortageID != Guid.Empty)
+                {
+                    var portage = await _appDbContext.PortageGuides
+                        .AsNoTracking()
+                        .FirstOrDefaultAsync(p => p.ID == model.PortageID);
+                    if (portage == null || portage.StudentID != model.StudentID)
+                    {
+                        return StatusCode(StatusCodes.Status403Forbidden, DocumentAccessDenied.Body());
+                    }
                 }
 
                 var paee = PAEEMapper.ToEntity(model, CurrentUserId);
@@ -256,11 +280,12 @@ namespace SingularSystem.Controllers
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex.Message);
+                SingularSystem.Security.LogSanitizer.LogSanitizedException(_logger, "PAEEsController.CreatePAEE", ex);
                 return BadRequest(new ApiResponse<object>()
                 {
                     Success = false,
-                    Message = $"Ocorreu um erro ao criar PAEE. {ex.Message}"
+                    Message = "Ocorreu um erro ao criar PAEE.",
+                    Data = new { TraceId = HttpContext?.TraceIdentifier }
                 });
 
             }
@@ -269,6 +294,7 @@ namespace SingularSystem.Controllers
         #endregion
 
         #region GET
+        [NoSecretary]
         [HttpGet("my-summary")]
         public async Task<IActionResult> GetMyPAEESummary(
             [FromQuery] string state = "",
@@ -311,6 +337,7 @@ namespace SingularSystem.Controllers
                 });
             }
         }
+        [NoSecretary]
         [Authorize]
         [HttpGet]
         public async Task<IActionResult> GetPAEEs([FromQuery] int page = 1, [FromQuery] int pageSize = 10, [FromQuery] string state = "", [FromQuery] string city = "", [FromQuery] string schoolID = "", [FromQuery] string searchTerm = "", [FromQuery] bool onlyMyDocs = false, [FromQuery] bool onlyMyReports = false, [FromQuery] string myStatus = "")
@@ -318,7 +345,7 @@ namespace SingularSystem.Controllers
             try
             {
                 const int maxPageSize = 50;
-                pageSize = Math.Min(pageSize, maxPageSize);
+                pageSize = Math.Clamp(pageSize, 1, maxPageSize);
                 page = Math.Max(page, 1);
                 var skip = (page - 1) * pageSize;
 
@@ -407,6 +434,7 @@ namespace SingularSystem.Controllers
             }
         }
 
+        [NoSecretary]
         [Authorize]
         [HttpGet("all")]
         public async Task<IActionResult> GetAllPAEEsNoPaging([FromQuery] string state = "", [FromQuery] string city = "", [FromQuery] string schoolID = "", [FromQuery] string searchTerm = "", [FromQuery] bool onlyMyDocs = false, [FromQuery] bool onlyMyReports = false, [FromQuery] string myStatus = "")
@@ -442,7 +470,7 @@ namespace SingularSystem.Controllers
                     .Select(d => d.StudentID!.Value)
                     .Distinct()
                     .CountAsync();
-                var paees = await query.OrderByDescending(f => f.CreatedAt).ToListAsync();
+                var paees = await query.OrderByDescending(f => f.CreatedAt).Take(500).ToListAsync();
 
                 if (paees == null || paees.Count == 0)
                 {
@@ -493,8 +521,10 @@ namespace SingularSystem.Controllers
             }
         }
 
+        [NoSecretary]
         [Authorize]
         [HttpGet("{id:guid}")]
+        [SingularSystem.Filters.ClinicalAccessAudited("PAEE")]
         public async Task<IActionResult> GetPAEE(Guid id)
         {
             try
@@ -521,6 +551,14 @@ namespace SingularSystem.Controllers
                         Success = false,
                         Message = $"PAEE com ID {id} não encontrado"
                     });
+                }
+
+                var currentUser = await _userManager.FindByIdAsync(CurrentUserId);
+                if (currentUser == null) return Unauthorized();
+                var roles = await _userManager.GetRolesAsync(currentUser);
+                if (!roles.Contains("Admin") && (paee.Student == null || !HasStudentAccess(currentUser, paee.Student, roles)))
+                {
+                    return StatusCode(StatusCodes.Status403Forbidden, DocumentAccessDenied.Body());
                 }
 
                 // Sincroniza o documento com o serviço de assinatura se possuir token e não estiver completo
@@ -628,12 +666,34 @@ namespace SingularSystem.Controllers
             }
         }
 
+        [NoSecretary]
         [Authorize]
         [HttpGet("student/{studentID}")]
         public async Task<IActionResult> GetPAEEsByStudent(Guid studentID)
         {
             try
             {
+                var currentUser = await _userManager.FindByIdAsync(CurrentUserId);
+                if (currentUser == null) return Unauthorized();
+                var roles = await _userManager.GetRolesAsync(currentUser);
+
+                var student = await _appDbContext.Students.AsNoTracking()
+                    .Include(s => s.School)
+                    .FirstOrDefaultAsync(s => s.ID == studentID);
+                if (student == null)
+                {
+                    return Ok(new ApiResponse<List<PAEEResponse>>()
+                    {
+                        Success = true,
+                        Message = $"Não foi encontrado nenhum PAEE para estudante com ID {studentID}"
+                    });
+                }
+
+                if (!HasStudentAccess(currentUser, student, roles))
+                {
+                    return StatusCode(StatusCodes.Status403Forbidden, DocumentAccessDenied.Body());
+                }
+
                 var paees = await _appDbContext.PAEEs.Include(s => s.Student)
                                                      .Include(s => s.Student!.School)
                                                      .Include(s => s.OrganizationOfCare)
@@ -706,7 +766,9 @@ namespace SingularSystem.Controllers
                     return ValidationProblem();
                 }
 
-                var paee = await _appDbContext.PAEEs.Include(s => s.OrganizationOfCare)
+                var paee = await _appDbContext.PAEEs
+                                                  .Include(s => s.Student).ThenInclude(st => st!.School)
+                                                  .Include(s => s.OrganizationOfCare)
                                                   .Include(s => s.OtherProfessionals)
                                                   .Include(s => s.DifferentiatedActivitiesInAEE)
                                                   .Include(s => s.WorkMethodology)
@@ -722,6 +784,30 @@ namespace SingularSystem.Controllers
                     {
                         Success = false,
                         Message = $"Nenhum PAEE foi encontrado com ID {model.ID}"
+                    });
+                }
+
+                var currentUser = await _userManager.FindByIdAsync(CurrentUserId);
+                if (currentUser == null) return Unauthorized();
+                var roles = await _userManager.GetRolesAsync(currentUser);
+                var isAdmin = roles.Contains("Admin");
+
+                if (!isAdmin && (paee.Student == null || !HasStudentAccess(currentUser, paee.Student, roles)))
+                {
+                    return StatusCode(StatusCodes.Status403Forbidden, DocumentAccessDenied.Body());
+                }
+
+                if (!isAdmin && !string.Equals(paee.UserID, CurrentUserId, StringComparison.Ordinal))
+                {
+                    return Forbid();
+                }
+
+                if (DocumentImmutabilityPolicy.IsImmutable(paee))
+                {
+                    return Conflict(new ApiResponse<object>
+                    {
+                        Success = false,
+                        Message = SingularSystem.Services.DocumentImmutabilityPolicy.ImmutableErrorMessage
                     });
                 }
 
@@ -808,7 +894,8 @@ namespace SingularSystem.Controllers
                 return BadRequest(new ApiResponse<object>()
                 {
                     Success = false,
-                    Message = $"Ocorreu um erro ao atualizar PAEE. {ex.Message}"
+                    Message = "Ocorreu um erro ao atualizar PAEE.",
+                    Data = new { TraceId = HttpContext?.TraceIdentifier }
                 });
             }
         }
@@ -827,7 +914,10 @@ namespace SingularSystem.Controllers
                     return ValidationProblem();
                 }
 
-                var paee = await _appDbContext.PAEEs.Include(p => p.Portage).FirstOrDefaultAsync(temp => temp.ID == id);
+                var paee = await _appDbContext.PAEEs
+                    .Include(p => p.Student).ThenInclude(s => s!.School)
+                    .Include(p => p.Portage)
+                    .FirstOrDefaultAsync(temp => temp.ID == id);
 
                 if (paee == null)
                 {
@@ -836,6 +926,40 @@ namespace SingularSystem.Controllers
                         Success = false,
                         Message = $"Nenhum PAEE foi encontrado com ID {id}"
                     });
+                }
+
+                var currentUser = await _userManager.FindByIdAsync(CurrentUserId);
+                if (currentUser == null) return Unauthorized();
+                var roles = await _userManager.GetRolesAsync(currentUser);
+                var isAdmin = roles.Contains("Admin");
+
+                if (!isAdmin && (paee.Student == null || !HasStudentAccess(currentUser, paee.Student, roles)))
+                {
+                    return StatusCode(StatusCodes.Status403Forbidden, DocumentAccessDenied.Body());
+                }
+
+                if (!isAdmin && !string.Equals(paee.UserID, CurrentUserId, StringComparison.Ordinal))
+                {
+                    return Forbid();
+                }
+
+                if (DocumentImmutabilityPolicy.IsImmutable(paee))
+                {
+                    return Conflict(new ApiResponse<object>
+                    {
+                        Success = false,
+                        Message = SingularSystem.Services.DocumentImmutabilityPolicy.ImmutableErrorMessage
+                    });
+                }
+
+                var resultDocDelete = await _zapSignService.DeleteDoc(paee.ID, "paee");
+
+                var validations = await _appDbContext.DocumentValidations
+                    .Where(v => v.DocumentId == paee.ID)
+                    .ToListAsync();
+                if (validations.Count > 0)
+                {
+                    _appDbContext.DocumentValidations.RemoveRange(validations);
                 }
 
                 if (paee.Portage != null)
@@ -868,8 +992,6 @@ namespace SingularSystem.Controllers
                     actionURL: "api/v1/paee"
                 );
 
-                var resultDocDelete = await _zapSignService.DeleteDoc(paee.ID, "paee");
-
                 if (!resultDocDelete)
                 {
                     _logger.LogWarning($"Documento no ZapSign não foi excluído para o PAEE ID {paee.ID}.");
@@ -898,7 +1020,8 @@ namespace SingularSystem.Controllers
                 return BadRequest(new ApiResponse<object>()
                 {
                     Success = false,
-                    Message = $"Ocorreu um erro ao excluir o PAEE. {ex.Message}"
+                    Message = "Ocorreu um erro ao excluir o PAEE.",
+                    Data = new { TraceId = HttpContext?.TraceIdentifier }
                 });
             }
         }

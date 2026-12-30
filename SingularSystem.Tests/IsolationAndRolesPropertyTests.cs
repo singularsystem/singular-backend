@@ -160,8 +160,8 @@ namespace SingularSystem.Tests
             }
             else
             {
-                // Em plano público, segue a lógica geográfica: como role é Teacher, bate se city e state coincidem
-                var expected = sameGeoLocation;
+                // Em plano público, nunca acessa aluno de tenant privado e segue a lógica geográfica para alunos públicos
+                var expected = string.IsNullOrEmpty(student.TenantId) && sameGeoLocation;
                 return (accessGranted == expected).ToProperty();
             }
         }

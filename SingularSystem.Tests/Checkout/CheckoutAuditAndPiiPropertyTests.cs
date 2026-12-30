@@ -18,6 +18,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using SingularSystem.Controllers.Integrations;
@@ -149,7 +150,7 @@ namespace SingularSystem.Tests.Checkout
 
             var auditId = (await harness.Db.CheckoutAuditEvents.AsNoTracking().SingleAsync()).Id;
 
-            var builder = WebApplication.CreateBuilder();
+            var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = Environments.Development });
             builder.WebHost.UseKestrel().UseUrls("http://127.0.0.1:0");
             builder.Services.AddSingleton(harness.Db);
             builder.Services.AddSingleton<ICheckoutAuditTrailService>(harness.AuditTrail);
@@ -393,8 +394,8 @@ namespace SingularSystem.Tests.Checkout
             Assert.DoesNotContain("maria.clara@escola.edu.br", maskedDto.Payload);
             Assert.DoesNotContain("Maria Clara Nogueira", maskedDto.Payload);
 
-            // 2. reveal=true: retorna plaintext + registra log de revelação
-            var revealedResp = await controller.GetEventPayload(auditId, reveal: true);
+            // 2. reveal=true: exige motivo (10-500 chars), retorna plaintext + registra log de revelação
+            var revealedResp = await controller.GetEventPayload(auditId, reveal: true, reason: "Investigação de chamado suporte #12345");
             var revealedOk = Assert.IsType<OkObjectResult>(revealedResp);
             var revealedDto = Assert.IsType<ApiResponse<CheckoutPayloadResponseDto>>(revealedOk.Value).Data!;
             Assert.True(revealedDto.PiiRevealed);

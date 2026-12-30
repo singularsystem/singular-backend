@@ -265,11 +265,7 @@ namespace SingularSystem.Integrations.Checkout
                 ?? CheckoutJsonHelpers.TryGetNestedInt(root, "Subscription", "max_users")
                 ?? CheckoutJsonHelpers.TryGetNestedInt(root, "Subscription", "maxUsers")
                 ?? CheckoutJsonHelpers.TryGetNestedInt(root, "Subscription", "plan", "max_users")
-                ?? CheckoutJsonHelpers.TryGetNestedInt(root, "Subscription", "plan", "maxUsers")
-                ?? CheckoutJsonHelpers.TryGetNestedInt(root, "metadata", "max_users")
-                ?? CheckoutJsonHelpers.TryGetNestedInt(root, "metadata", "maxUsers")
-                ?? CheckoutJsonHelpers.TryGetNestedInt(root, "custom_fields", "max_users")
-                ?? CheckoutJsonHelpers.TryGetNestedInt(root, "custom_fields", "maxUsers");
+                ?? CheckoutJsonHelpers.TryGetNestedInt(root, "Subscription", "plan", "maxUsers");
 
             return value.HasValue && value.Value > 0 ? value : null;
         }

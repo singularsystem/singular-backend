@@ -1,0 +1,27 @@
+{
+  "subject": "Inglês",
+  "serie": "1º Ano - Ensino Médio",
+  "questions": [
+    {
+      "id": "EM13LGG101",
+      "tipo": "Leitura e Compreensão",
+      "pergunta": "Compreende ideias principais de textos curtos em inglês usando cognatos e pistas visuais?",
+      "sugestaoNao": "Destacar palavras transparentes (cognatos) e imagens do texto antes de responder perguntas em português.",
+      "sugestaoSimComMediacao": "Fornecer mini-glossário lateral com 5 a 8 palavras-chave do texto."
+    },
+    {
+      "id": "EM13LGG401",
+      "tipo": "Comunicação Básica",
+      "pergunta": "Identifica e usa expressões cotidianas em inglês para apresentação pessoal e rotina?",
+      "sugestaoNao": "Trabalhar cartões de frases úteis com tradução e áudio para repetição.",
+      "sugestaoSimComMediacao": "Praticar diálogos curtos em dupla com modelo escrito disponível."
+    },
+    {
+      "id": "EM13LGG403",
+      "tipo": "Gêneros Digitais",
+      "pergunta": "Reconhece a finalidade de postagens, cartazes, e-mails ou instruções em língua inglesa?",
+      "sugestaoNao": "Associar prints reais de aplicativos/sites às suas funções em português.",
+      "sugestaoSimComMediacao": "Usar perguntas guiadas para localizar data, local, ação principal ou contato."
+    }
+  ]
+}

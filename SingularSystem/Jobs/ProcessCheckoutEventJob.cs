@@ -43,6 +43,7 @@ namespace SingularSystem.Jobs
         private readonly IBlockedPurchaseReleaseHandler? _blockedReleaseHandler;
         private readonly IRefundRecordService? _refundRecordService;
         private readonly IRefundSeriesAlertService? _refundAlertService;
+        private readonly SingularSystem.Domain.Privacy.IAutomatedDecisionNoticeService? _automatedDecisionNoticeService;
 
         /// <summary>
         /// Hook de teste opcional para injeção de falha controlada dentro da transação antes do commit (Property 6, 12).
@@ -62,7 +63,8 @@ namespace SingularSystem.Jobs
             IPurchaseBlockService? purchaseBlockService = null,
             IBlockedPurchaseReleaseHandler? blockedReleaseHandler = null,
             IRefundRecordService? refundRecordService = null,
-            IRefundSeriesAlertService? refundAlertService = null)
+            IRefundSeriesAlertService? refundAlertService = null,
+            SingularSystem.Domain.Privacy.IAutomatedDecisionNoticeService? automatedDecisionNoticeService = null)
         {
             _db = db ?? throw new ArgumentNullException(nameof(db));
             _adapterSelector = adapterSelector ?? throw new ArgumentNullException(nameof(adapterSelector));
@@ -77,6 +79,7 @@ namespace SingularSystem.Jobs
             _blockedReleaseHandler = blockedReleaseHandler;
             _refundRecordService = refundRecordService;
             _refundAlertService = refundAlertService;
+            _automatedDecisionNoticeService = automatedDecisionNoticeService;
         }
 
         public Task ExecuteAsync(Guid auditEventId, string deterministicJobId, CancellationToken cancellationToken = default)
@@ -453,6 +456,16 @@ namespace SingularSystem.Jobs
                     blockDecision,
                     auditEvent.Id,
                     cancellationToken);
+
+                if (_automatedDecisionNoticeService is not null)
+                {
+                    await _automatedDecisionNoticeService.NotifyBlockedPurchaseBuyerAsync(
+                        checkoutEvent,
+                        blockDecision,
+                        auditEvent.Id,
+                        cancellationToken);
+                }
+
                 return;
             }
 

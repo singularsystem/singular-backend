@@ -19,6 +19,7 @@ using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
 using SingularSystem.Authorization;
 using SingularSystem.Controllers;
@@ -206,7 +207,7 @@ namespace SingularSystem.Tests
         [Fact]
         public async Task Login_RateLimiterPolicy_RejectsAfter20RequestsFromSameIp()
         {
-            var builder = WebApplication.CreateBuilder();
+            var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = Environments.Development });
             builder.WebHost.UseKestrel().UseUrls("http://127.0.0.1:0");
             builder.Services.AddRateLimiter(options =>
             {

@@ -183,7 +183,7 @@ namespace SingularSystem.Tests.Checkout
         }
 
         [Fact]
-        public async Task Greenn_route_rejects_HTTP_without_https_forwarded_proto_with_401_and_accepts_X_Forwarded_Proto_https()
+        public async Task Greenn_route_rejects_HTTP_even_with_spoofed_X_Forwarded_Proto_https()
         {
             var body = GreennFixtures.LoadBytes(GreennFixtures.Pix04ContractPaid);
 
@@ -207,10 +207,8 @@ namespace SingularSystem.Tests.Checkout
                     HttpContext = BuildGreennHttpContext(body, CheckoutTestHarness.DefaultGreennSecret, isHttps: false, forwardedProto: "https")
                 };
                 var res = await ctrl2.WebhookGreenn(CancellationToken.None);
-                Assert.IsType<OkObjectResult>(res);
-                Assert.Single(h2.Scheduler.EnqueuedEvents);
-                var audit = Assert.Single(h2.Db.CheckoutAuditEvents);
-                Assert.Equal("Greenn", audit.Gateway);
+                Assert.IsType<UnauthorizedObjectResult>(res);
+                Assert.Empty(h2.Scheduler.EnqueuedEvents);
             }
         }
 

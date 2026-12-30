@@ -1,4 +1,5 @@
-﻿using SingularSystem.Domain.Tenancy;
+﻿using SingularSystem.Authorization;
+using SingularSystem.Domain.Tenancy;
 using SingularSystem.DTOs.PEIs;
 using SingularSystem.DTOs.Reports;
 using SingularSystem.DTOs.Responses;
@@ -95,6 +96,8 @@ namespace SingularSystem.Controllers
 
             if (!isAdmin)
             {
+                query = query.Where(p => p.Student != null && (p.Student.TenantId == null || p.Student.TenantId == ""));
+
                 if (isTeacher)
                 {
                     query = query.Where(s => s.UserID == currentUser.Id || 
@@ -182,15 +185,25 @@ namespace SingularSystem.Controllers
 
             try
             {
-                var studentExists = await _appDbContext.Students.AnyAsync(x => x.ID == model.StudentID);
+                var student = await _appDbContext.Students
+                    .Include(s => s.School)
+                    .FirstOrDefaultAsync(x => x.ID == model.StudentID);
 
-                if (!studentExists)
+                if (student == null)
                 {
                     return NotFound(new ApiResponse<object>
                     {
                         Success = false,
                         Message = "Aluno não encontrado"
                     });
+                }
+
+                var currentUser = await _userManager.FindByIdAsync(CurrentUserId);
+                if (currentUser == null) return Unauthorized();
+                var currentRoles = await _userManager.GetRolesAsync(currentUser);
+                if (!HasStudentAccess(currentUser, student, currentRoles))
+                {
+                    return StatusCode(StatusCodes.Status403Forbidden, DocumentAccessDenied.Body());
                 }
 
                 var plan = PEIMapper.ToEntity(model, CurrentUserId);
@@ -270,6 +283,7 @@ namespace SingularSystem.Controllers
         #endregion
 
         #region GET
+        [NoSecretary]
         [HttpGet("my-summary")]
         public async Task<IActionResult> GetMyPEISummary(
             [FromQuery] string state = "",
@@ -312,6 +326,7 @@ namespace SingularSystem.Controllers
                 });
             }
         }
+        [NoSecretary]
         [HttpGet]
         public async Task<IActionResult> GetPEIs([FromQuery] int page = 1, [FromQuery] int pageSize = 10, [FromQuery] string state = "", [FromQuery] string city = "", [FromQuery] string schoolID = "", [FromQuery] string searchTerm = "", [FromQuery] bool onlyMyDocs = false, [FromQuery] bool onlyMyReports = false, [FromQuery] string myStatus = "")
         {
@@ -401,6 +416,7 @@ namespace SingularSystem.Controllers
             }
         }
 
+        [NoSecretary]
         [HttpGet("all")]
         public async Task<IActionResult> GetAllPEIsNoPagination([FromQuery] string state = "", [FromQuery] string city = "", [FromQuery] string schoolID = "", [FromQuery] string searchTerm = "", [FromQuery] bool onlyMyDocs = false, [FromQuery] bool onlyMyReports = false, [FromQuery] string myStatus = "")
         {
@@ -433,6 +449,7 @@ namespace SingularSystem.Controllers
                     .CountAsync();
 
                 var plans = await query.OrderByDescending(f => f.CreatedAt)
+                                       .Take(500)
                                        .ToListAsync();
 
                 if (plans == null || plans.Count == 0)
@@ -483,7 +500,9 @@ namespace SingularSystem.Controllers
             }
         }
 
+        [NoSecretary]
         [HttpGet("{id:guid}")]
+        [SingularSystem.Filters.ClinicalAccessAudited("PEI")]
         public async Task<IActionResult> GetPEI(Guid id)
         {
             try
@@ -516,7 +535,7 @@ namespace SingularSystem.Controllers
 
                 var roles = await _userManager.GetRolesAsync(user);
 
-                if (pei.Student != null && !HasStudentAccess(user, pei.Student, roles))
+                if (!roles.Contains("Admin") && (pei.Student == null || !HasStudentAccess(user, pei.Student, roles)))
                 {
                     return Forbid();
                 }
@@ -609,6 +628,7 @@ namespace SingularSystem.Controllers
             }
         }
 
+        [NoSecretary]
         [HttpGet("student/{studentID}")]
         public async Task<IActionResult> GetPEIsByStudent(Guid studentID)
         {
@@ -724,7 +744,10 @@ namespace SingularSystem.Controllers
 
             try
             {
-                var questionnaire = await _appDbContext.PEIs.Include(s => s.Subjects).ThenInclude(r => r.Responses).FirstOrDefaultAsync(s => s.ID == model.ID);
+                var questionnaire = await _appDbContext.PEIs
+                    .Include(s => s.Student).ThenInclude(st => st!.School)
+                    .Include(s => s.Subjects).ThenInclude(r => r.Responses)
+                    .FirstOrDefaultAsync(s => s.ID == model.ID);
 
                 if (questionnaire == null)
                 {
@@ -740,9 +763,28 @@ namespace SingularSystem.Controllers
                     });
                 }
 
-                if (User.IsInRole("Teacher") && !string.Equals(questionnaire.UserID, CurrentUserId, StringComparison.Ordinal))
+                var currentUser = await _userManager.FindByIdAsync(CurrentUserId);
+                if (currentUser == null) return Unauthorized();
+                var roles = await _userManager.GetRolesAsync(currentUser);
+                var isAdmin = roles.Contains("Admin");
+
+                if (!isAdmin && (questionnaire.Student == null || !HasStudentAccess(currentUser, questionnaire.Student, roles)))
+                {
+                    return StatusCode(StatusCodes.Status403Forbidden, DocumentAccessDenied.Body());
+                }
+
+                if (!isAdmin && !string.Equals(questionnaire.UserID, CurrentUserId, StringComparison.Ordinal))
                 {
                     return Forbid();
+                }
+
+                if (DocumentImmutabilityPolicy.IsImmutable(questionnaire))
+                {
+                    return Conflict(new ApiResponse<object>
+                    {
+                        Success = false,
+                        Message = SingularSystem.Services.DocumentImmutabilityPolicy.ImmutableErrorMessage
+                    });
                 }
 
                 PEIMapper.UpdateEntity(questionnaire, model);
@@ -836,6 +878,30 @@ namespace SingularSystem.Controllers
                     });
                 }
 
+                var currentUser = await _userManager.FindByIdAsync(CurrentUserId);
+                if (currentUser == null) return Unauthorized();
+                var roles = await _userManager.GetRolesAsync(currentUser);
+                var isAdmin = roles.Contains("Admin");
+
+                if (!isAdmin && (pei.Student == null || !HasStudentAccess(currentUser, pei.Student, roles)))
+                {
+                    return StatusCode(StatusCodes.Status403Forbidden, DocumentAccessDenied.Body());
+                }
+
+                if (!isAdmin && !string.Equals(pei.UserID, CurrentUserId, StringComparison.Ordinal))
+                {
+                    return Forbid();
+                }
+
+                if (DocumentImmutabilityPolicy.IsImmutable(pei))
+                {
+                    return Conflict(new ApiResponse<object>
+                    {
+                        Success = false,
+                        Message = SingularSystem.Services.DocumentImmutabilityPolicy.ImmutableErrorMessage
+                    });
+                }
+
                 var plan = PEIMapper.ToSubjectEntity(model, id);
                 await _appDbContext.PEI_Subjects.AddAsync(plan);
 
@@ -889,7 +955,9 @@ namespace SingularSystem.Controllers
         {
             try
             {
-                var questionnaire = await _appDbContext.PEIs.FirstOrDefaultAsync(temp => temp.ID == id);
+                var questionnaire = await _appDbContext.PEIs
+                    .Include(p => p.Student).ThenInclude(s => s!.School)
+                    .FirstOrDefaultAsync(temp => temp.ID == id);
 
                 if (questionnaire == null)
                 {
@@ -905,9 +973,38 @@ namespace SingularSystem.Controllers
                     });
                 }
 
-                if (User.IsInRole("Teacher") && !string.Equals(questionnaire.UserID, CurrentUserId, StringComparison.Ordinal))
+                var currentUser = await _userManager.FindByIdAsync(CurrentUserId);
+                if (currentUser == null) return Unauthorized();
+                var roles = await _userManager.GetRolesAsync(currentUser);
+                var isAdmin = roles.Contains("Admin");
+
+                if (!isAdmin && (questionnaire.Student == null || !HasStudentAccess(currentUser, questionnaire.Student, roles)))
+                {
+                    return StatusCode(StatusCodes.Status403Forbidden, DocumentAccessDenied.Body());
+                }
+
+                if (!isAdmin && !string.Equals(questionnaire.UserID, CurrentUserId, StringComparison.Ordinal))
                 {
                     return Forbid();
+                }
+
+                if (DocumentImmutabilityPolicy.IsImmutable(questionnaire))
+                {
+                    return Conflict(new ApiResponse<object>
+                    {
+                        Success = false,
+                        Message = SingularSystem.Services.DocumentImmutabilityPolicy.ImmutableErrorMessage
+                    });
+                }
+
+                var resultDocDelete = await _zapSignService.DeleteDoc(questionnaire.ID, "pei");
+
+                var validations = await _appDbContext.DocumentValidations
+                    .Where(v => v.DocumentId == questionnaire.ID)
+                    .ToListAsync();
+                if (validations.Count > 0)
+                {
+                    _appDbContext.DocumentValidations.RemoveRange(validations);
                 }
 
                 _appDbContext.PEIs.Remove(questionnaire);
@@ -925,8 +1022,6 @@ namespace SingularSystem.Controllers
                 });
 
                 await _appDbContext.SaveChangesAsync();
-
-                var resultDocDelete = await _zapSignService.DeleteDoc(questionnaire.ID, "pei");
 
                 if (!resultDocDelete)
                 {

@@ -71,6 +71,11 @@ namespace SingularSystem.Controllers
                 return query;
             }
 
+            if (!isAdmin)
+            {
+                query = query.Where(s => s.Student != null && (s.Student.TenantId == null || s.Student.TenantId == ""));
+            }
+
             if (!string.IsNullOrWhiteSpace(searchTerm))
             {
                 var term = searchTerm.Trim().ToLower();
@@ -147,14 +152,29 @@ namespace SingularSystem.Controllers
 
             try
             {
-                var studentExists = await _appDbContext.Students.AnyAsync(x => x.ID == model.StudentID);
+                var currentUser = await _userManager.FindByIdAsync(CurrentUserId);
+                if (currentUser == null) return Unauthorized();
+                var roles = await _userManager.GetRolesAsync(currentUser);
 
-                if (!studentExists)
+                var student = await _appDbContext.Students.IgnoreQueryFilters()
+                    .Include(s => s.School)
+                    .FirstOrDefaultAsync(x => x.ID == model.StudentID);
+
+                if (student == null)
                 {
                     return NotFound(new ApiResponse<object>
                     {
                         Success = false,
                         Message = "Aluno não encontrado"
+                    });
+                }
+
+                if (!HasStudentAccess(currentUser, student, roles))
+                {
+                    return StatusCode(403, new ApiResponse<object>
+                    {
+                        Success = false,
+                        Message = "Sem permissão para criar questionário para este aluno."
                     });
                 }
 
@@ -384,6 +404,7 @@ namespace SingularSystem.Controllers
                     .CountAsync();
 
                 var questionnaires = await query.OrderByDescending(f => f.CreatedAt)
+                                                .Take(500)
                                                 .ToListAsync();
 
                 if (questionnaires == null || questionnaires.Count == 0)
@@ -465,7 +486,7 @@ namespace SingularSystem.Controllers
 
                 var roles = await _userManager.GetRolesAsync(user);
 
-                if (questionnaire.Student != null && !HasStudentAccess(user, questionnaire.Student, roles))
+                if (!roles.Contains("Admin") && (questionnaire.Student == null || !HasStudentAccess(user, questionnaire.Student, roles)))
                 {
                     return Forbid();
                 }
@@ -518,7 +539,11 @@ namespace SingularSystem.Controllers
             try
             {
 
-                var questionnaire = await _appDbContext.RegularTeacherQuestionnaires.Include(s => s.BehaviorTraits).FirstOrDefaultAsync(temp => temp.ID == model.ID);
+                var questionnaire = await _appDbContext.RegularTeacherQuestionnaires.IgnoreQueryFilters()
+                    .Include(s => s.Student).ThenInclude(st => st!.School)
+                    .Include(s => s.RegularTeacherEvaluationDocument)
+                    .Include(s => s.BehaviorTraits)
+                    .FirstOrDefaultAsync(temp => temp.ID == model.ID);
 
                 if (questionnaire == null)
                 {
@@ -534,12 +559,38 @@ namespace SingularSystem.Controllers
                     });
                 }
 
-                if (User.IsInRole("Teacher") && !string.Equals(questionnaire.UserID, CurrentUserId, StringComparison.Ordinal))
+                var currentUser = await _userManager.FindByIdAsync(CurrentUserId);
+                if (currentUser == null) return Unauthorized();
+                var roles = await _userManager.GetRolesAsync(currentUser);
+                var isAdmin = roles.Contains("Admin");
+
+                if (!isAdmin && (questionnaire.Student == null || !HasStudentAccess(currentUser, questionnaire.Student, roles)))
                 {
                     return StatusCode(403, new ApiResponse<object>
                     {
                         Success = false,
                         Message = "Sem permissão para atualizar este questionário."
+                    });
+                }
+
+                if (!isAdmin && !string.Equals(questionnaire.UserID, CurrentUserId, StringComparison.Ordinal))
+                {
+                    return StatusCode(403, new ApiResponse<object>
+                    {
+                        Success = false,
+                        Message = "Sem permissão para atualizar este questionário."
+                    });
+                }
+
+                var linkedDoc = questionnaire.RegularTeacherEvaluationDocument
+                    ?? await _appDbContext.RegularTeacherEvaluationDocuments.IgnoreQueryFilters()
+                        .FirstOrDefaultAsync(d => d.RegularTeacherQuestionnaireID == questionnaire.ID);
+                if (DocumentImmutabilityPolicy.IsImmutable(linkedDoc))
+                {
+                    return Conflict(new ApiResponse<object>
+                    {
+                        Success = false,
+                        Message = SingularSystem.Services.DocumentImmutabilityPolicy.ImmutableErrorMessage
                     });
                 }
 
@@ -625,7 +676,11 @@ namespace SingularSystem.Controllers
         {
             try
             {
-                var questionnaire = await _appDbContext.RegularTeacherQuestionnaires.Include(s => s.BehaviorTraits).FirstOrDefaultAsync(temp => temp.ID == id);
+                var questionnaire = await _appDbContext.RegularTeacherQuestionnaires.IgnoreQueryFilters()
+                    .Include(s => s.Student).ThenInclude(st => st!.School)
+                    .Include(s => s.RegularTeacherEvaluationDocument)
+                    .Include(s => s.BehaviorTraits)
+                    .FirstOrDefaultAsync(temp => temp.ID == id);
 
                 if (questionnaire == null)
                 {
@@ -641,7 +696,12 @@ namespace SingularSystem.Controllers
                     });
                 }
 
-                if (User.IsInRole("Teacher") && questionnaire.UserID != CurrentUserId)
+                var currentUser = await _userManager.FindByIdAsync(CurrentUserId);
+                if (currentUser == null) return Unauthorized();
+                var roles = await _userManager.GetRolesAsync(currentUser);
+                var isAdmin = roles.Contains("Admin");
+
+                if (!isAdmin && (questionnaire.Student == null || !HasStudentAccess(currentUser, questionnaire.Student, roles)))
                 {
                     return StatusCode(403, new ApiResponse<object>
                     {
@@ -650,8 +710,26 @@ namespace SingularSystem.Controllers
                     });
                 }
 
-                var doc = await _appDbContext.RegularTeacherEvaluationDocuments
+                if (!isAdmin && questionnaire.UserID != CurrentUserId)
+                {
+                    return StatusCode(403, new ApiResponse<object>
+                    {
+                        Success = false,
+                        Message = "Sem permissão para excluir este questionário."
+                    });
+                }
+
+                var doc = questionnaire.RegularTeacherEvaluationDocument
+                    ?? await _appDbContext.RegularTeacherEvaluationDocuments.IgnoreQueryFilters()
                                 .FirstOrDefaultAsync(d => d.RegularTeacherQuestionnaireID == id);
+                if (DocumentImmutabilityPolicy.IsImmutable(doc))
+                {
+                    return Conflict(new ApiResponse<object>
+                    {
+                        Success = false,
+                        Message = SingularSystem.Services.DocumentImmutabilityPolicy.ImmutableErrorMessage
+                    });
+                }
 
                 if (doc != null)
                     _appDbContext.RegularTeacherEvaluationDocuments.Remove(doc);

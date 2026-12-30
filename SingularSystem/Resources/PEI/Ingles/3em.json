@@ -1,0 +1,27 @@
+{
+  "subject": "Inglês",
+  "serie": "3º Ano - Ensino Médio",
+  "questions": [
+    {
+      "id": "EM13LGG103",
+      "tipo": "Interpretação Crítica",
+      "pergunta": "Analisa textos informativos e argumentativos em inglês identificando tema, público e opinião?",
+      "sugestaoNao": "Trabalhar parágrafos curtos com perguntas de múltipla escolha e vocabulário apoiado.",
+      "sugestaoSimComMediacao": "Orientar o uso de marcadores discursivos (however, because, therefore) como pistas de sentido."
+    },
+    {
+      "id": "EM13LGG401",
+      "tipo": "Repertório Lexical e Cultura",
+      "pergunta": "Compreende referências culturais globais e variedades da língua inglesa em mídias atuais?",
+      "sugestaoNao": "Explorar vídeos legendados curtos sobre culturas de diferentes países de língua inglesa.",
+      "sugestaoSimComMediacao": "Incentivar comparação entre expressões idiomáticas em inglês e português."
+    },
+    {
+      "id": "EM13LGG402",
+      "tipo": "Comunicação para Estudos e Trabalho",
+      "pergunta": "Compreende e preenche formatos simples voltados ao mundo do trabalho (perfil, resumo, formulário)?",
+      "sugestaoNao": "Apresentar modelo comentado de perfil profissional básico com exemplos de frases prontas.",
+      "sugestaoSimComMediacao": "Auxiliar na revisão ortográfica e adequação do vocabulário ao contexto formal."
+    }
+  ]
+}

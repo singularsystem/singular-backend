@@ -13,6 +13,24 @@ namespace SingularSystem.Extensions
 {
     public static class IdentityExtensions
     {
+        public const string AuthCookieName = "singular_auth";
+
+        internal static void ApplyAuthTokenFromCookie(MessageReceivedContext context)
+        {
+            if (!string.IsNullOrEmpty(context.Token))
+                return;
+
+            var authHeader = context.Request.Headers.Authorization.ToString();
+            if (!string.IsNullOrWhiteSpace(authHeader))
+                return;
+
+            if (context.Request.Cookies.TryGetValue(AuthCookieName, out var cookieToken) &&
+                !string.IsNullOrWhiteSpace(cookieToken))
+            {
+                context.Token = cookieToken;
+            }
+        }
+
         public static IServiceCollection AddIdentityHandlersAndStores(this IServiceCollection services)
         {
             services.AddIdentity<ApplicationUser, IdentityRole>()
@@ -73,7 +91,7 @@ namespace SingularSystem.Extensions
                         Encoding.UTF8.GetBytes(config["JWTSecret"]!)
                     ),
                     ValidateIssuer = true,
-                    ValidateAudience = !string.IsNullOrWhiteSpace(audience),
+                    ValidateAudience = true,
                     ValidIssuer = issuer,
                     ValidAudience = audience,
                 };
@@ -81,12 +99,7 @@ namespace SingularSystem.Extensions
                 {
                     OnMessageReceived = context =>
                     {
-                        var accessToken = context.Request.Query["access_token"];
-                        var path = context.HttpContext.Request.Path;
-                        if (!string.IsNullOrEmpty(accessToken) && path.StartsWithSegments("/api/hub/notifications"))
-                        {
-                            context.Token = accessToken;
-                        }
+                        ApplyAuthTokenFromCookie(context);
                         return Task.CompletedTask;
                     },
 
@@ -125,6 +138,7 @@ namespace SingularSystem.Extensions
                                             .AddAuthenticationSchemes(JwtBearerDefaults.AuthenticationScheme)
                                             .RequireAuthenticatedUser()
                                             .Build();
+                options.FallbackPolicy = options.DefaultPolicy;
                 options.AddPolicy("AdminOnly", policy => policy.RequireRole("Admin"));
                 options.AddPolicy("SelfOrAdmin", policy =>
                     policy.Requirements.Add(
@@ -159,6 +173,12 @@ namespace SingularSystem.Extensions
                 options.AddPolicy("PrivatePlan", policy =>
                     policy.RequireRole("Admin", "AutonomousProfessional", "SchoolAdmin",
                                        "Teacher", "Psychologist", "Psychopedagogue"));
+                options.AddPolicy("ClinicalReadAccess", policy =>
+                    policy.RequireRole("Admin", "Psychologist", "Psychopedagogue", "SocialWork", "SchoolAdmin"));
+                options.AddPolicy("ClinicalWriteAccess", policy =>
+                    policy.RequireRole("Admin", "Psychologist", "Psychopedagogue", "SocialWork"));
+                options.AddPolicy("ReportAeeAccess", policy =>
+                    policy.RequireRole("Admin", "Coordinator", "Secretary", "Principal", "MunicipalManager"));
             });
 
             return services;

@@ -15,6 +15,7 @@ namespace SingularSystem.Controllers
 {
     [Authorize]
     [NoSecretary]
+    [PlanFeatureAuthorize("Empresa", "Publico")]
     [Route("api/v1/social-worker-reports")]
     [ApiController]
     public class SocialWorkerReportsController : BaseController
@@ -48,9 +49,15 @@ namespace SingularSystem.Controllers
 
             try
             {
-                var studentExists = await _appDbContext.Students.AnyAsync(x => x.ID == model.StudentID);
+                var currentUser = await _userManager.FindByIdAsync(CurrentUserId);
+                if (currentUser == null) return Unauthorized();
+                var roles = await _userManager.GetRolesAsync(currentUser);
 
-                if (!studentExists)
+                var student = await _appDbContext.Students.IgnoreQueryFilters()
+                    .Include(s => s.School)
+                    .FirstOrDefaultAsync(x => x.ID == model.StudentID);
+
+                if (student == null)
                 {
                     return NotFound(new ApiResponse<object>
                     {
@@ -59,7 +66,16 @@ namespace SingularSystem.Controllers
                     });
                 }
 
-                var report = await _appDbContext.Reports.Include(s => s.Student).Include(s => s.Student!.School)
+                if (!HasStudentAccess(currentUser, student, roles))
+                {
+                    return StatusCode(403, new ApiResponse<object>
+                    {
+                        Success = false,
+                        Message = "Sem permissão para criar relatório para este aluno."
+                    });
+                }
+
+                var report = await _appDbContext.Reports.IgnoreQueryFilters().Include(s => s.Student).Include(s => s.Student!.School)
                                                         .Include(r => r.SocialWorkerReport)
                                                         .Include(r => r.PsychologistReport).ThenInclude(pr => pr!.AdaptiveBehaviorScaleDI)
                                                         .Include(r => r.PsychologistReport).ThenInclude(pr => pr!.SnapIVQuestionnaire)
@@ -78,6 +94,24 @@ namespace SingularSystem.Controllers
                     {
                         Success = false,
                         Message = "É necessário ter um relatório vinculado."
+                    });
+                }
+
+                if (report.StudentID != model.StudentID)
+                {
+                    return BadRequest(new ApiResponse<object>()
+                    {
+                        Success = false,
+                        Message = "O aluno informado não corresponde ao relatório vinculado."
+                    });
+                }
+
+                if (DocumentImmutabilityPolicy.IsImmutable(report))
+                {
+                    return Conflict(new ApiResponse<object>
+                    {
+                        Success = false,
+                        Message = SingularSystem.Services.DocumentImmutabilityPolicy.ImmutableErrorMessage
                     });
                 }
 
@@ -148,6 +182,7 @@ namespace SingularSystem.Controllers
         #endregion
 
         #region GET
+        [Authorize(Policy = "ClinicalReadAccess")]
         [HttpGet]
         public async Task<IActionResult> GetSocialWorkerReports([FromQuery] int page = 1, [FromQuery] int pageSize = 10, [FromQuery] string searchTerm = "")
         {
@@ -174,7 +209,7 @@ namespace SingularSystem.Controllers
                                          .Include(p => p.ProceduresUsed)
                                          .Include(r => r.Recommendations)
                                          .AsNoTracking()
-                                         .WhereStudentInTenant(TenantContext);
+                                         .WhereStudentInTenant(TenantContext, isAdmin);
 
                 if (!string.IsNullOrWhiteSpace(searchTerm))
                 {
@@ -249,13 +284,14 @@ namespace SingularSystem.Controllers
             }
         }
 
+        [Authorize(Policy = "ClinicalReadAccess")]
         [HttpGet("{id}")]
         public async Task<IActionResult> GetSocialWorkerReport(Guid id)
         {
             try
             {
 
-                var report = await _appDbContext.SocialWorkerReports
+                var report = await _appDbContext.SocialWorkerReports.IgnoreQueryFilters()
                                          .Include(s => s.Student).ThenInclude(st => st!.School)
                                          .Include(u => u.User)
                                          .Include(f => f.FamilyIncomeSource)
@@ -286,7 +322,7 @@ namespace SingularSystem.Controllers
 
                 var roles = await _userManager.GetRolesAsync(user);
 
-                if (report.Student != null && !HasStudentAccess(user, report.Student, roles))
+                if (!roles.Contains("Admin") && (report.Student == null || !HasStudentAccess(user, report.Student, roles)))
                 {
                     return StatusCode(403, new ApiResponse<object>
                     {
@@ -331,7 +367,7 @@ namespace SingularSystem.Controllers
 
             try
             {
-                var report = await _appDbContext.SocialWorkerReports
+                var report = await _appDbContext.SocialWorkerReports.IgnoreQueryFilters()
                                                 .Include(s => s.Student).Include(s => s.Student!.School)
                                                 .Include(f => f.FamilyIncomeSource)
                                                 .Include(g => g.ReceivedGovernmentBenefits)
@@ -355,9 +391,34 @@ namespace SingularSystem.Controllers
                     });
                 }
 
-                if (User.IsInRole("SocialWork") && !string.Equals(report.UserID, CurrentUserId, StringComparison.Ordinal))
+                var currentUser = await _userManager.FindByIdAsync(CurrentUserId);
+                if (currentUser == null) return Unauthorized();
+                var roles = await _userManager.GetRolesAsync(currentUser);
+                var isAdmin = roles.Contains("Admin");
+
+                if (!isAdmin && (report.Student == null || !HasStudentAccess(currentUser, report.Student, roles)))
+                {
+                    return StatusCode(403, new ApiResponse<object>
+                    {
+                        Success = false,
+                        Message = "Sem permissão para atualizar este relatório."
+                    });
+                }
+
+                if (!isAdmin && !string.Equals(report.UserID, CurrentUserId, StringComparison.Ordinal))
                 {
                     return Forbid();
+                }
+
+                var parentRootReport = await _appDbContext.Reports.IgnoreQueryFilters()
+                    .FirstOrDefaultAsync(r => r.SocialWorkerReportID == report.ID);
+                if (DocumentImmutabilityPolicy.IsImmutable(parentRootReport))
+                {
+                    return Conflict(new ApiResponse<object>
+                    {
+                        Success = false,
+                        Message = SingularSystem.Services.DocumentImmutabilityPolicy.ImmutableErrorMessage
+                    });
                 }
 
                 _appDbContext.SocialWorkerReport_FamilyIncomeSources.RemoveRange(report.FamilyIncomeSource);
@@ -415,7 +476,9 @@ namespace SingularSystem.Controllers
         {
             try
             {
-                var report = await _appDbContext.SocialWorkerReports.FirstOrDefaultAsync(temp => temp.ID == id);
+                var report = await _appDbContext.SocialWorkerReports.IgnoreQueryFilters()
+                    .Include(s => s.Student).ThenInclude(st => st!.School)
+                    .FirstOrDefaultAsync(temp => temp.ID == id);
 
                 if (report == null)
                 {
@@ -431,9 +494,34 @@ namespace SingularSystem.Controllers
                     });
                 }
 
-                if (User.IsInRole("SocialWork") && !string.Equals(report.UserID, CurrentUserId, StringComparison.Ordinal))
+                var currentUser = await _userManager.FindByIdAsync(CurrentUserId);
+                if (currentUser == null) return Unauthorized();
+                var roles = await _userManager.GetRolesAsync(currentUser);
+                var isAdmin = roles.Contains("Admin");
+
+                if (!isAdmin && (report.Student == null || !HasStudentAccess(currentUser, report.Student, roles)))
+                {
+                    return StatusCode(403, new ApiResponse<object>
+                    {
+                        Success = false,
+                        Message = "Sem permissão para excluir este relatório."
+                    });
+                }
+
+                if (!isAdmin && !string.Equals(report.UserID, CurrentUserId, StringComparison.Ordinal))
                 {
                     return Forbid();
+                }
+
+                var parentRootReport = await _appDbContext.Reports.IgnoreQueryFilters()
+                    .FirstOrDefaultAsync(r => r.SocialWorkerReportID == report.ID);
+                if (DocumentImmutabilityPolicy.IsImmutable(parentRootReport))
+                {
+                    return Conflict(new ApiResponse<object>
+                    {
+                        Success = false,
+                        Message = SingularSystem.Services.DocumentImmutabilityPolicy.ImmutableErrorMessage
+                    });
                 }
 
                 _appDbContext.SocialWorkerReports.Remove(report);

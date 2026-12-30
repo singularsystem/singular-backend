@@ -7,6 +7,7 @@ using SingularSystem.Models.Entities;
 using SingularSystem.Models.Enums;
 using SingularSystem.Services;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 
 namespace SingularSystem.Controllers
@@ -72,6 +73,8 @@ namespace SingularSystem.Controllers
         /// Endpoint único de webhooks de entrada do NeckSign (Req 4.1).
         /// </summary>
         [HttpPost("webhook")]
+        [EnableRateLimiting("necksign-webhook")]
+        [RequestSizeLimit(1_048_576)]
         public async Task<IActionResult> Webhook()
         {
             // --- task 7.1: corpo bruto + validação HMAC-SHA256 (Req 4.1–4.3) ---
@@ -351,7 +354,7 @@ namespace SingularSystem.Controllers
             switch (eventName)
             {
                 case EventSigned:
-                    if (!string.IsNullOrWhiteSpace(payload.SignedFile))
+                    if (!string.IsNullOrWhiteSpace(payload.SignedFile) && !IsEphemeralSignedUrl(payload.SignedFile))
                         report.SignedFile = payload.SignedFile;
 
                     ApplyRoleSigner(payload, report.SocialWorkerReportID, socialEmail,
@@ -445,8 +448,7 @@ namespace SingularSystem.Controllers
                 var emailTrimmed = roleEmail.Trim();
                 signer = payload.Signers.FirstOrDefault(s =>
                     !string.IsNullOrWhiteSpace(s.Email) &&
-                    (string.Equals(s.Email!.Trim(), emailTrimmed, StringComparison.OrdinalIgnoreCase) ||
-                     MatchesMaskedEmail(emailTrimmed, s.Email!.Trim())));
+                    string.Equals(s.Email!.Trim(), emailTrimmed, StringComparison.OrdinalIgnoreCase));
             }
 
             if (signer is null)
@@ -463,25 +465,17 @@ namespace SingularSystem.Controllers
             }
         }
 
-        private static bool MatchesMaskedEmail(string realEmail, string maskedEmail)
+        private static bool IsEphemeralSignedUrl(string? url)
         {
-            if (!maskedEmail.Contains("***"))
+            if (string.IsNullOrWhiteSpace(url))
                 return false;
 
-            var atIndexReal = realEmail.LastIndexOf('@');
-            var atIndexMasked = maskedEmail.LastIndexOf('@');
-            if (atIndexReal <= 0 || atIndexMasked <= 0)
-                return false;
-
-            var domainReal = realEmail[(atIndexReal + 1)..];
-            var domainMasked = maskedEmail[(atIndexMasked + 1)..];
-            if (!string.Equals(domainReal, domainMasked, StringComparison.OrdinalIgnoreCase))
-                return false;
-
-            var prefixMasked = maskedEmail[..maskedEmail.IndexOf("***", StringComparison.Ordinal)];
-            var prefixReal = realEmail[..atIndexReal];
-
-            return prefixReal.StartsWith(prefixMasked, StringComparison.OrdinalIgnoreCase);
+            return url.Contains("X-Amz-Signature=", StringComparison.OrdinalIgnoreCase)
+                || url.Contains("X-Amz-Credential=", StringComparison.OrdinalIgnoreCase)
+                || url.Contains("?token=", StringComparison.OrdinalIgnoreCase)
+                || url.Contains("&token=", StringComparison.OrdinalIgnoreCase)
+                || url.Contains("?expires=", StringComparison.OrdinalIgnoreCase)
+                || url.Contains("&expires=", StringComparison.OrdinalIgnoreCase);
         }
 
         /// <summary>Define os campos de assinatura (SignedAt/SignedFile/TeacherSign) de um documento de signatário único.</summary>
@@ -493,22 +487,26 @@ namespace SingularSystem.Controllers
                 .DefaultIfEmpty(DateTime.UtcNow)
                 .First() ?? DateTime.UtcNow;
 
+            var persistableSignedFile = !string.IsNullOrWhiteSpace(payload.SignedFile) && !IsEphemeralSignedUrl(payload.SignedFile)
+                ? payload.SignedFile
+                : null;
+
             switch (entity)
             {
                 case PEI pei:
                     pei.SignedAt = signedAt;
                     pei.TeacherSign = true;
-                    if (!string.IsNullOrWhiteSpace(payload.SignedFile)) pei.SignedFile = payload.SignedFile;
+                    if (persistableSignedFile != null) pei.SignedFile = persistableSignedFile;
                     break;
                 case PAEE paee:
                     paee.SignedAt = signedAt;
                     paee.TeacherSign = true;
-                    if (!string.IsNullOrWhiteSpace(payload.SignedFile)) paee.SignedFile = payload.SignedFile;
+                    if (persistableSignedFile != null) paee.SignedFile = persistableSignedFile;
                     break;
                 case RegularTeacherEvaluationDocument cs:
                     cs.SignedAt = signedAt;
                     cs.TeacherSign = true;
-                    if (!string.IsNullOrWhiteSpace(payload.SignedFile)) cs.SignedFile = payload.SignedFile;
+                    if (persistableSignedFile != null) cs.SignedFile = persistableSignedFile;
                     break;
             }
         }

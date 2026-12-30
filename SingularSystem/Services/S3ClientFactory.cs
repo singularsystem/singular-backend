@@ -39,7 +39,7 @@ namespace SingularSystem.Services
             {
                 var region = !string.IsNullOrWhiteSpace(regionName)
                     ? RegionEndpoint.GetBySystemName(regionName)
-                    : RegionEndpoint.USEast2;
+                    : RegionEndpoint.SAEast1;
                 clientConfig.RegionEndpoint = region;
             }
 

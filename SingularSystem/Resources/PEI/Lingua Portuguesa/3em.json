@@ -1,0 +1,34 @@
+{
+  "subject": "Língua Portuguesa",
+  "serie": "3º Ano - Ensino Médio",
+  "questions": [
+    {
+      "id": "EM13LP12",
+      "tipo": "Pesquisa e Curadoria",
+      "pergunta": "Seleciona informações, dados e argumentos em fontes confiáveis para fundamentar textos e pesquisas?",
+      "sugestaoNao": "Apresentar checklist visual de confiabilidade (autor, data, fonte oficial) com duas fontes já pré-selecionadas.",
+      "sugestaoSimComMediacao": "Orientar o registro das citações em fichas resumidas antes da produção do texto final."
+    },
+    {
+      "id": "EM13LP15",
+      "tipo": "Redação Dissertativa",
+      "pergunta": "Elabora texto dissertativo-argumentativo com tese clara, repertório pertinente e proposta de intervenção?",
+      "sugestaoNao": "Dividir a redação em etapas menores com modelo estrutural e critérios claros para cada parágrafo.",
+      "sugestaoSimComMediacao": "Realizar devolutiva por competência, destacando um ponto forte e um ajuste prioritário por versão."
+    },
+    {
+      "id": "EM13LP34",
+      "tipo": "Gêneros Digitais e Midiáticos",
+      "pergunta": "Analisa criticamente conteúdos midiáticos, identificando viés, desinformação e estratégias de persuasão?",
+      "sugestaoNao": "Estudar manchetes comparativas para diferenciar notícia verificada de opinião ou sensacionalismo.",
+      "sugestaoSimComMediacao": "Utilizar perguntas guiadas sobre evidências, fonte e intenção da publicação."
+    },
+    {
+      "id": "EM13LP49",
+      "tipo": "Produção Literária e Expressão",
+      "pergunta": "Percebe as peculiaridades estruturais e estilísticas de diferentes gêneros literários e culturais?",
+      "sugestaoNao": "Comparar poema, crônica e conto curtos por meio de tabela com traços principais de cada gênero.",
+      "sugestaoSimComMediacao": "Incentivar a escrita criativa em gênero de preferência do aluno com roteiro de apoio."
+    }
+  ]
+}

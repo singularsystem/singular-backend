@@ -46,6 +46,7 @@ namespace SingularSystem.Tests
             {
                 "IBGEController.cs",
                 "PublicValidationController.cs",
+                "TermsController.cs", // apenas GET /api/v1/terms/active; status e accept exigem [Authorize]
                 "UsersController.cs"
             };
 

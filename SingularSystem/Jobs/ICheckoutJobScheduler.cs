@@ -34,7 +34,8 @@ namespace SingularSystem.Jobs
         Reactivation = 4,
         ResendFirstAccess = 5,
         PasswordReset = 6,
-        BlockedPurchaseSupportAlert = 7
+        BlockedPurchaseSupportAlert = 7,
+        BlockedPurchaseBuyerNotice = 8
     }
 
     public sealed record CheckoutEmailDispatchRequest(

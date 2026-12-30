@@ -1,5 +1,7 @@
+using System;
 using SingularSystem.Domain.Plans;
 using SingularSystem.Domain.Plans.Enums;
+using SingularSystem.Models.Entities;
 
 namespace SingularSystem.Authorization
 {
@@ -8,6 +10,25 @@ namespace SingularSystem.Authorization
         // Escrita = POST/PUT/PATCH/DELETE (Req 10.1). GET/HEAD/OPTIONS são leitura.
         public static bool IsWrite(string httpMethod) =>
             httpMethod is "POST" or "PUT" or "PATCH" or "DELETE";
+
+        public static SubscriptionDenial? EvaluateDetailed(
+            PlanSubscription subscription,
+            string httpMethod,
+            DateTime? utcNow = null)
+        {
+            if (subscription is null)
+                return null;
+
+            var effectiveStatus = subscription.Status;
+            if (effectiveStatus == SubscriptionStatus.Active &&
+                subscription.EndDate.HasValue &&
+                subscription.EndDate.Value < (utcNow ?? DateTime.UtcNow))
+            {
+                effectiveStatus = SubscriptionStatus.PastDue;
+            }
+
+            return EvaluateDetailed(effectiveStatus, httpMethod);
+        }
 
         /// <summary>
         /// Retorna null quando permitido; caso contrário, detalhes de negação com mensagem e código de erro (HTTP 403).

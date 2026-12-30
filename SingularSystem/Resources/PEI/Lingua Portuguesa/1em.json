@@ -1,0 +1,34 @@
+{
+  "subject": "Língua Portuguesa",
+  "serie": "1º Ano - Ensino Médio",
+  "questions": [
+    {
+      "id": "EM13LP01",
+      "tipo": "Leitura e Análise",
+      "pergunta": "Relaciona o texto, tanto na produção como na leitura/escuta, com suas condições de produção e seu contexto sócio-histórico?",
+      "sugestaoNao": "Apresentar textos curtos com ficha guiada (quem escreveu, para quem, quando e com qual finalidade), destacando palavras-chave.",
+      "sugestaoSimComMediacao": "Incentivar a comparação de dois textos sobre o mesmo tema com perguntas norteadoras para consolidar a análise contextual."
+    },
+    {
+      "id": "EM13LP02",
+      "tipo": "Coerência e Coesão",
+      "pergunta": "Estabelece relações entre as partes do texto, identificando substituições, repetições e conectivos que dão coesão?",
+      "sugestaoNao": "Trabalhar com parágrafos curtos sublinhando pronomes e conectivos com cores diferentes e exercícios de ligar ideias.",
+      "sugestaoSimComMediacao": "Solicitar a reescrita de um parágrafo trocando conectivos com apoio de uma tabela de referência."
+    },
+    {
+      "id": "EM13LP05",
+      "tipo": "Argumentação",
+      "pergunta": "Identifica tese, argumentos e contra-argumentos em textos argumentativos e de opinião?",
+      "sugestaoNao": "Utilizar organizador gráfico em três colunas (Opinião/Tese, Motivos/Argumentos, Exemplo) a partir de notícias breves.",
+      "sugestaoSimComMediacao": "Discutir o texto oralmente antes da marcação escrita para fortalecer a distinção entre fato e opinião."
+    },
+    {
+      "id": "EM13LP15",
+      "tipo": "Produção Textual",
+      "pergunta": "Planeja e produz textos dissertativos, resumos ou relatos adequados ao público-alvo e à finalidade comunicativa?",
+      "sugestaoNao": "Fornecer roteiro estruturado em tópicos (introdução, desenvolvimento e conclusão) e banco de frases iniciais.",
+      "sugestaoSimComMediacao": "Revisar o rascunho em dupla ou com feedback pontual focado em clareza e progressão de ideias."
+    }
+  ]
+}

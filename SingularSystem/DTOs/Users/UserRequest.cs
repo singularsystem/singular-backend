@@ -22,17 +22,13 @@ namespace SingularSystem.DTOs.Users
         [Display(Name = "Tipo de usuário")]
         public string Type { get; set; }
 
-        [Required(ErrorMessage = "A senha é obrigatória")]
-        [StringLength(100, MinimumLength = 6, ErrorMessage = "A senha deve ter no mínimo 6 caracteres")]
         [DataType(DataType.Password)]
         [Display(Name = "Senha")]
-        public string Password { get; set; } = string.Empty;
+        public string? Password { get; set; }
 
-        [Required(ErrorMessage = "A confirmação de senha é obrigatória")]
         [DataType(DataType.Password)]
         [Display(Name = "Confirmar Senha")]
-        [Compare("Password", ErrorMessage = "As senhas não coincidem")]
-        public string ConfirmPassword { get; set; } = string.Empty;
+        public string? ConfirmPassword { get; set; }
 
         [Display(Name = "Estado")]
         public string? State { get; set; } = string.Empty;

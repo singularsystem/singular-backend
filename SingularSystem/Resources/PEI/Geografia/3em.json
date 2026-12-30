@@ -1,0 +1,27 @@
+{
+  "subject": "Geografia",
+  "serie": "3º Ano - Ensino Médio",
+  "questions": [
+    {
+      "id": "EM13CHS203",
+      "tipo": "Geopolítica",
+      "pergunta": "Compara significados de território, fronteiras e conflitos geopolíticos contemporâneos?",
+      "sugestaoNao": "Trabalhar mapas políticos atuais identificando blocos econômicos e países em destaque.",
+      "sugestaoSimComMediacao": "Fornecer ficha-resumo de causas e consequências de um conflito estudado."
+    },
+    {
+      "id": "EM13CHS306",
+      "tipo": "Sustentabilidade e Recursos",
+      "pergunta": "Contextualiza e compara padrões de uso de recursos naturais e fontes de energia no mundo?",
+      "sugestaoNao": "Utilizar tabela comparativa entre fontes energéticas e impactos no meio ambiente.",
+      "sugestaoSimComMediacao": "Orientar pesquisa curta sobre matriz energética brasileira."
+    },
+    {
+      "id": "EM13CHS606",
+      "tipo": "Desenvolvimento e Sociedade",
+      "pergunta": "Analisa características socioeconômicas de países e regiões usando indicadores como IDH?",
+      "sugestaoNao": "Explicar de forma concreta os 3 pilares do IDH (saúde, educação e renda) com exemplos.",
+      "sugestaoSimComMediacao": "Comparar dois índices em tabela visual e pedir uma síntese objetiva."
+    }
+  ]
+}

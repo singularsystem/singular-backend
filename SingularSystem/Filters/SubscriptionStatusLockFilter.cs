@@ -44,7 +44,7 @@ namespace SingularSystem.Filters
             }
 
             var denial = SubscriptionStatusRules.EvaluateDetailed(
-                _tenantContext.Subscription.Status, context.HttpContext.Request.Method);
+                _tenantContext.Subscription, context.HttpContext.Request.Method);
 
             if (denial is not null)
             {
@@ -65,10 +65,10 @@ namespace SingularSystem.Filters
 
         private static bool IsAdminPanelRouteTemplate(string template)
         {
-            return template.Equals("api/v1/admin/tenants", StringComparison.OrdinalIgnoreCase)
-                || template.StartsWith("api/v1/admin/tenants/", StringComparison.OrdinalIgnoreCase)
-                || template.Equals("api/v1/admin/audit", StringComparison.OrdinalIgnoreCase)
-                || template.StartsWith("api/v1/admin/audit/", StringComparison.OrdinalIgnoreCase);
+            return template.Equals("api/v1/admin", StringComparison.OrdinalIgnoreCase)
+                || template.StartsWith("api/v1/admin/", StringComparison.OrdinalIgnoreCase)
+                || template.Equals("api/v1/neckbook/admin", StringComparison.OrdinalIgnoreCase)
+                || template.StartsWith("api/v1/neckbook/admin/", StringComparison.OrdinalIgnoreCase);
         }
     }
 }

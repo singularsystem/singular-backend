@@ -1,0 +1,27 @@
+{
+  "subject": "Inglês",
+  "serie": "2º Ano - Ensino Médio",
+  "questions": [
+    {
+      "id": "EM13LGG102",
+      "tipo": "Análise de Textos",
+      "pergunta": "Analisa visões de mundo e informações explícitas/implícitas em músicas, notícias ou vídeos curtos?",
+      "sugestaoNao": "Utilizar legendas em inglês/português e destacar o refrão ou parágrafo principal.",
+      "sugestaoSimComMediacao": "Dividir a atividade em compreensão geral (tema) e detalhes específicos."
+    },
+    {
+      "id": "EM13LGG402",
+      "tipo": "Produção Escrita",
+      "pergunta": "Produz frases ou parágrafos curtos em inglês (ex.: biografia, opinião simples ou convite)?",
+      "sugestaoNao": "Oferecer modelo com lacunas (fill in the blanks) e banco de verbos no presente/passado.",
+      "sugestaoSimComMediacao": "Revisar estrutura básica (sujeito + verbo + complemento) com feedback direto."
+    },
+    {
+      "id": "EM13LGG403",
+      "tipo": "Estratégias de Leitura",
+      "pergunta": "Aplica estratégias de skimming (ideia geral) e scanning (informação específica) em textos em inglês?",
+      "sugestaoNao": "Treinar busca rápida de números, nomes próprios e datas antes da leitura completa.",
+      "sugestaoSimComMediacao": "Pedir que sublinhe evidências no texto que comprovem cada resposta."
+    }
+  ]
+}

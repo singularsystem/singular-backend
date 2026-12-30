@@ -17,7 +17,7 @@ namespace SingularSystem.Mappers
             return new RegularTeacherQuestionnaire()
             {
                 StudentID = model.StudentID,
-                UserID = model.UserID.ToString(),
+                UserID = userId,
                 ClassroomDevelopment = model.ClassroomDevelopment,
                 ClassroomBehavior = model.ClassroomBehavior,
                 MainDifficulties = model.MainDifficulties,

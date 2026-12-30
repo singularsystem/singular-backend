@@ -40,6 +40,8 @@ namespace SingularSystem.Tests
             {
                 ["ConnectionStrings:DefaultConnection"] = "Host=localhost;Database=singular_db;Username=postgres;Password=pass",
                 ["JWTSecret"] = "this_is_a_very_secure_jwt_secret_key_32bytes_long",
+                ["JwtIssuer"] = "SingularSystem",
+                ["JwtAudience"] = "SingularSystem",
                 ["S3BucketAccessKey"] = "AKIAEXAMPLEKEY12345",
                 ["S3BucketSecretKey"] = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
                 ["S3BucketName"] = "singular-app-bucket",

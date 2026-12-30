@@ -119,6 +119,7 @@ namespace SingularSystem.Controllers.Integrations
         /// </summary>
         [HttpPost("reset-password-with-token")]
         [AllowAnonymous]
+        [EnableRateLimiting("auth-token-submit")]
         public async Task<IActionResult> ResetPasswordWithToken(
             [FromBody] ResetPasswordWithTokenRequest? request,
             [FromServices] UserManager<ApplicationUser> userManager)

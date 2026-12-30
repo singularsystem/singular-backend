@@ -412,16 +412,20 @@ namespace SingularSystem.Tests
             bool psyReportShouldExist = c.IncludePsychologistConclusion || snapResShouldExist || scaleResShouldExist;
             bool ppReportShouldExist = carsResShouldExist || cogResShouldExist;
 
+            var studentNameMinimizedOk = !HasProp(spEl, "student_name") ||
+                !spEl.GetProperty("student_name").GetString()!.Any(char.IsWhiteSpace);
+
             var checks =
                 HasProp(bpEl, "num_capitulos") == c.NumCapitulos.HasValue &&
                 HasProp(bpEl, "suporte_caa") == c.SuporteCaa.HasValue &&
                 HasProp(bpEl, "estilo_visual") == HasText(c.EstiloVisual) &&
                 HasProp(bpEl, "interesses") == interessesShouldExist &&
                 HasProp(spEl, "student_name") == HasText(c.StudentFullName) &&
-                HasProp(spEl, "cpf") == HasText(c.Cpf) &&
-                HasProp(spEl, "parent_name") == HasText(c.ParentName) &&
+                studentNameMinimizedOk &&
+                !HasProp(spEl, "cpf") &&
+                !HasProp(spEl, "parent_name") &&
                 HasProp(spEl, "teacher_name") == HasText(c.TeacherName) &&
-                HasProp(spEl, "address") == HasText(c.Address) &&
+                !HasProp(spEl, "address") &&
                 HasProp(spEl, "school_name") == HasText(c.SchoolName) &&
                 HasProp(spEl, "serie") == serieShouldExist &&
                 HasProp(spEl, "diagnostico_principal") == disShouldExist &&

@@ -1,6 +1,4 @@
 using Microsoft.AspNetCore.DataProtection;
-using DinkToPdf;
-using DinkToPdf.Contracts;
 using SingularSystem.Configuration;
 using SingularSystem.Controllers;
 using SingularSystem.Domain.Statistics;
@@ -23,6 +21,7 @@ using Hangfire;
 using Hangfire.SqlServer;
 using SingularSystem.Authorization;
 using SingularSystem.Filters;
+using SingularSystem.Hubs;
 using SingularSystem.Integrations.Checkout;
 using SingularSystem.Jobs;
 using SingularSystem.Middleware;
@@ -116,6 +115,22 @@ builder.Services.AddRateLimiter(options =>
         };
         await context.HttpContext.Response.WriteAsync(JsonSerializer.Serialize(payload, rateLimitJsonOptions), cancellationToken);
     };
+    options.GlobalLimiter = PartitionedRateLimiter.Create<HttpContext, string>(httpContext =>
+    {
+        var userId = httpContext.User?.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+        var key = !string.IsNullOrEmpty(userId)
+            ? $"user:{userId}"
+            : $"ip:{httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown"}";
+
+        return RateLimitPartition.GetFixedWindowLimiter(
+            key,
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 300,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0
+            });
+    });
     options.AddPolicy("public-validation", httpContext =>
     {
         var remoteIp = httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
@@ -149,6 +164,81 @@ builder.Services.AddRateLimiter(options =>
             {
                 PermitLimit = 20,
                 Window = TimeSpan.FromMinutes(15),
+                QueueLimit = 0
+            });
+    });
+    options.AddPolicy("checkout-webhook", httpContext =>
+    {
+        var remoteIp = httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+        return RateLimitPartition.GetFixedWindowLimiter(
+            remoteIp,
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 120,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0
+            });
+    });
+    options.AddPolicy("necksign-webhook", httpContext =>
+    {
+        var remoteIp = httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+        return RateLimitPartition.GetFixedWindowLimiter(
+            remoteIp,
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 120,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0
+            });
+    });
+    options.AddPolicy("integrations-api", httpContext =>
+    {
+        var remoteIp = httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+        return RateLimitPartition.GetFixedWindowLimiter(
+            remoteIp,
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 60,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0
+            });
+    });
+    options.AddPolicy("public-ibge", httpContext =>
+    {
+        var remoteIp = httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+        return RateLimitPartition.GetFixedWindowLimiter(
+            remoteIp,
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 60,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0
+            });
+    });
+    options.AddPolicy("auth-token-submit", httpContext =>
+    {
+        var remoteIp = httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+        return RateLimitPartition.GetFixedWindowLimiter(
+            remoteIp,
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 15,
+                Window = TimeSpan.FromMinutes(15),
+                QueueLimit = 0
+            });
+    });
+    options.AddPolicy("email-availability", httpContext =>
+    {
+        var userId = httpContext.User?.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+        var key = !string.IsNullOrEmpty(userId)
+            ? $"user:{userId}"
+            : $"ip:{httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown"}";
+        return RateLimitPartition.GetFixedWindowLimiter(
+            key,
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 30,
+                Window = TimeSpan.FromMinutes(1),
                 QueueLimit = 0
             });
     });
@@ -207,6 +297,9 @@ builder.Services.AddCORSOrigins(builder.Configuration, MyAllowSpecificOrigins);
 builder.Services.AddSignalR();
 builder.Services.AddControllers(options =>
 {
+    options.Filters.Add<MustChangePasswordActionFilter>();
+    options.Filters.Add<AdminMfaEnforcementActionFilter>();
+    options.Filters.Add<TermsAcceptanceActionFilter>();
     options.Filters.Add<SubscriptionStatusLockFilter>();
 }).ConfigureApiBehaviorOptions(options =>
 {
@@ -249,7 +342,6 @@ builder.Services.AddScoped<IIssuerLogoStore, S3IssuerLogoStore>();
 builder.Services.AddScoped<IIssuerProfileService, IssuerProfileService>();
 builder.Services.AddScoped<IIssuerResolver, IssuerResolver>();
 builder.Services.AddScoped<IDocumentValidationService, DocumentValidationService>();
-builder.Services.AddSingleton<IConverter>(new SynchronizedConverter(new PdfTools()));
 builder.Services.AddScoped<IPDFService, PDFService>();
 builder.Services.AddScoped<IStudentPDFGenerator, StudentsListPDFGenerator>();
 builder.Services.AddScoped<IDocumentPdfGenerator, PAEEPDFGenerator>();
@@ -264,17 +356,16 @@ builder.Services.AddSingleton<IPortageSuggestionLoader, PortageSuggestionLoader>
 
 
 // Integração NeckBook Books Proxy (task 13.1): DataProtection, protetor de chave, resolver por município e assembler.
-var dataProtectionBuilder = builder.Services.AddDataProtection();
-var keysDirectory = new System.IO.DirectoryInfo("/root/.aspnet/DataProtection-Keys");
-if (keysDirectory.Exists)
-{
-    dataProtectionBuilder.PersistKeysToFileSystem(keysDirectory);
-}
+SingularSystem.Configuration.DataProtectionStartupHelper.ConfigurePersistentDataProtection(
+    builder.Services,
+    builder.Configuration,
+    builder.Environment);
 builder.Services.AddScoped<ApiKeyProtector>();
 builder.Services.AddScoped<IMunicipalityNeckBookKeyResolver, MunicipalityNeckBookKeyResolver>();
 builder.Services.AddScoped<NeckBookPayloadAssembler>();
 builder.Services.AddPlanServices();
 builder.Services.AddAdminPanelServices();
+builder.Services.AddSecurityHardeningServices();
 builder.Services.AddScoped<IDashboardStatisticsPolicy, DashboardStatisticsPolicy>();
 builder.Services.AddScoped<IDashboardTenantReader, DashboardTenantReader>();
 
@@ -315,6 +406,7 @@ builder.Services.AddPurchaseBlockService();
 builder.Services.AddBlockedPurchaseReleaseHandler();
 builder.Services.AddBlockedPurchaseReprocessor();
 builder.Services.AddBlockReleaseService();
+builder.Services.Configure<RetentionPolicyOptions>(builder.Configuration.GetSection(RetentionPolicyOptions.SectionName));
 builder.Services.AddRetentionCleanupJob();
 builder.Services.AddReprocessBlockedPurchaseJob();
 
@@ -395,90 +487,97 @@ app.UseStatusCodePages(async statusContext =>
     await response.WriteAsync(JsonSerializer.Serialize(payload));
 });
 
-using (var scope = app.Services.CreateScope())
+var autoMigrateOnStartup =
+    builder.Configuration.GetValue<bool?>("Database:AutoMigrateOnStartup")
+    ?? app.Environment.IsDevelopment();
+
+if (autoMigrateOnStartup)
 {
-    var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-    db.Database.Migrate();
-
-    try
+    using (var scope = app.Services.CreateScope())
     {
-        var outOfSyncReports = db.Reports
-            .Include(r => r.PsychologistReport).ThenInclude(pr => pr!.SnapIVQuestionnaire)
-            .Include(r => r.PsychopedagogueReport).ThenInclude(pp => pp!.PsychopedagogueQuestionnaire).ThenInclude(pq => pq.TypeOfDisability)
-            .Include(r => r.PsychopedagogueReport).ThenInclude(pp => pp!.PsychopedagogueQuestionnaire).ThenInclude(pq => pq.TypeOfDisorder)
-            .Where(r => r.ReportStatus == SingularSystem.Models.Enums.Status.Complete)
-            .ToList();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        db.Database.Migrate();
 
-        bool anyUpdated = false;
-        foreach (var r in outOfSyncReports)
+        try
         {
-            var correctValue = r.GetCombinedDisabilitiesAndDisorders();
-            if (r.TypeDisability != correctValue)
+            var outOfSyncReports = db.Reports
+                .Include(r => r.PsychologistReport).ThenInclude(pr => pr!.SnapIVQuestionnaire)
+                .Include(r => r.PsychopedagogueReport).ThenInclude(pp => pp!.PsychopedagogueQuestionnaire).ThenInclude(pq => pq.TypeOfDisability)
+                .Include(r => r.PsychopedagogueReport).ThenInclude(pp => pp!.PsychopedagogueQuestionnaire).ThenInclude(pq => pq.TypeOfDisorder)
+                .Where(r => r.ReportStatus == SingularSystem.Models.Enums.Status.Complete)
+                .ToList();
+
+            bool anyUpdated = false;
+            foreach (var r in outOfSyncReports)
             {
-                r.TypeDisability = correctValue;
-                db.Reports.Update(r);
-                anyUpdated = true;
-            }
-        }
-        if (anyUpdated)
-        {
-            db.SaveChanges();
-        }
-
-        // Sincronizar relatórios completos / assinados / prontos para unificação que ainda constavam como InProgress
-        var reportsToSync = db.Reports
-            .Include(r => r.Student)
-            .Include(r => r.SocialWorkerReport)
-            .Include(r => r.PsychologistReport)
-                .ThenInclude(p => p.PsychologistQuestionnaire)
-            .Include(r => r.PsychologistReport)
-                .ThenInclude(p => p.SnapIVQuestionnaire)
-            .Include(r => r.PsychologistReport)
-                .ThenInclude(p => p.AdaptiveBehaviorScaleDI)
-            .Include(r => r.PsychopedagogueReport)
-                .ThenInclude(p => p.PsychopedagogueQuestionnaire)
-                    .ThenInclude(q => q.TypeOfDisability)
-            .Include(r => r.PsychopedagogueReport)
-                .ThenInclude(p => p.PsychopedagogueQuestionnaire)
-                    .ThenInclude(q => q.TypeOfDisorder)
-            .Include(r => r.PsychopedagogueReport)
-                .ThenInclude(p => p.CARSQuestionnaire)
-            .Include(r => r.PsychopedagogueReport)
-                .ThenInclude(p => p.MCHATQuestionnaire)
-            .Include(r => r.PsychopedagogueReport)
-                .ThenInclude(p => p.CognitiveAssessment)
-            .Where(r => r.ReportStatus != SingularSystem.Models.Enums.Status.Complete || r.UnifiedAt == null)
-            .ToList();
-
-        bool anySynced = false;
-        foreach (var r in reportsToSync)
-        {
-            bool isCompleteBySignatures = r.SignatureBlocked ||
-                r.DocumentStatus == SingularSystem.Models.Enums.Status.Complete ||
-                (r.SocialWorkerSign && r.PsychologistSign && r.PsychopedagogueSign) ||
-                (r.SocialWorkerSignedAt != null && r.PsychologistSignedAt != null && r.PsychopedagogueSignedAt != null);
-
-            if (isCompleteBySignatures || r.IsReadyForUnification())
-            {
-                r.ReportStatus = SingularSystem.Models.Enums.Status.Complete;
-                r.ReportConfirmed = true;
-                r.UnifiedAt ??= r.UpdatedAt ?? r.CreatedAt;
-                if (string.IsNullOrEmpty(r.TypeDisability))
+                var correctValue = r.GetCombinedDisabilitiesAndDisorders();
+                if (r.TypeDisability != correctValue)
                 {
-                    r.TypeDisability = r.GetCombinedDisabilitiesAndDisorders();
+                    r.TypeDisability = correctValue;
+                    db.Reports.Update(r);
+                    anyUpdated = true;
                 }
-                db.Reports.Update(r);
-                anySynced = true;
+            }
+            if (anyUpdated)
+            {
+                db.SaveChanges();
+            }
+
+            // Sincronizar relatórios completos / assinados / prontos para unificação que ainda constavam como InProgress
+            var reportsToSync = db.Reports
+                .Include(r => r.Student)
+                .Include(r => r.SocialWorkerReport)
+                .Include(r => r.PsychologistReport)
+                    .ThenInclude(p => p.PsychologistQuestionnaire)
+                .Include(r => r.PsychologistReport)
+                    .ThenInclude(p => p.SnapIVQuestionnaire)
+                .Include(r => r.PsychologistReport)
+                    .ThenInclude(p => p.AdaptiveBehaviorScaleDI)
+                .Include(r => r.PsychopedagogueReport)
+                    .ThenInclude(p => p.PsychopedagogueQuestionnaire)
+                        .ThenInclude(q => q.TypeOfDisability)
+                .Include(r => r.PsychopedagogueReport)
+                    .ThenInclude(p => p.PsychopedagogueQuestionnaire)
+                        .ThenInclude(q => q.TypeOfDisorder)
+                .Include(r => r.PsychopedagogueReport)
+                    .ThenInclude(p => p.CARSQuestionnaire)
+                .Include(r => r.PsychopedagogueReport)
+                    .ThenInclude(p => p.MCHATQuestionnaire)
+                .Include(r => r.PsychopedagogueReport)
+                    .ThenInclude(p => p.CognitiveAssessment)
+                .Where(r => r.ReportStatus != SingularSystem.Models.Enums.Status.Complete || r.UnifiedAt == null)
+                .ToList();
+
+            bool anySynced = false;
+            foreach (var r in reportsToSync)
+            {
+                bool isCompleteBySignatures = r.SignatureBlocked ||
+                    r.DocumentStatus == SingularSystem.Models.Enums.Status.Complete ||
+                    (r.SocialWorkerSign && r.PsychologistSign && r.PsychopedagogueSign) ||
+                    (r.SocialWorkerSignedAt != null && r.PsychologistSignedAt != null && r.PsychopedagogueSignedAt != null);
+
+                if (isCompleteBySignatures || r.IsReadyForUnification())
+                {
+                    r.ReportStatus = SingularSystem.Models.Enums.Status.Complete;
+                    r.ReportConfirmed = true;
+                    r.UnifiedAt ??= r.UpdatedAt ?? r.CreatedAt;
+                    if (string.IsNullOrEmpty(r.TypeDisability))
+                    {
+                        r.TypeDisability = r.GetCombinedDisabilitiesAndDisorders();
+                    }
+                    db.Reports.Update(r);
+                    anySynced = true;
+                }
+            }
+            if (anySynced)
+            {
+                db.SaveChanges();
             }
         }
-        if (anySynced)
+        catch (Exception ex)
         {
-            db.SaveChanges();
+            LogSanitizer.LogSanitizedException(app.Logger, "Startup.SyncReports", ex);
         }
-    }
-    catch (Exception ex)
-    {
-        Console.WriteLine($"Error migrating reports TypeDisability or syncing complete status: {ex.Message}");
     }
 }
 
@@ -489,13 +588,14 @@ app.UseRateLimiter();
 app.IdentityAuthMiddlewares();
 
 app.UseMiddleware<TenantResolutionMiddleware>();
+app.UseMiddleware<SingularSystem.Middleware.SecurityStatusAuditMiddleware>();
 
 app.UseHangfireDashboard("/hangfire", new DashboardOptions
 {
     Authorization = new[] { new HangfireAuthorizationFilter() }
 });
 
-app.MapHub<NotificationHub>("/api/hub/notifications").RequireCors("MyPolicy");
+app.MapHub<NotificationHub>("/api/hub/notifications").RequireCors("MyPolicy").RequireAuthorization();
 app.MapControllers();
 app.MapHealthChecks("/health");
 
@@ -526,6 +626,16 @@ RecurringJob.AddOrUpdate<IRetentionCleanupJob>(
     x => x.ExecuteAsync(CancellationToken.None),
     Cron.Daily
 );
+
+// Etapa 5 (VULN-14): backup diário real do SQL Server + chaves DataProtection (habilitado por padrão em Production)
+if (builder.Configuration.GetValue<bool?>("Backup:EnableRecurringJob") ?? app.Environment.IsProduction())
+{
+    RecurringJob.AddOrUpdate<SingularSystem.Domain.Backup.IDatabaseBackupProvider>(
+        "daily-sql-backup",
+        x => x.ExecuteBackupAsync(CancellationToken.None),
+        Cron.Daily(3)
+    );
+}
 
 
 app.Run();

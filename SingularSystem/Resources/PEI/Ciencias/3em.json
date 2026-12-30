@@ -1,0 +1,27 @@
+{
+  "subject": "Ciências",
+  "serie": "3º Ano - Ensino Médio",
+  "questions": [
+    {
+      "id": "EM13CNT106",
+      "tipo": "Energia e Sustentabilidade",
+      "pergunta": "Avalia diferentes tecnologias de geração e uso de energia considerando impactos ambientais e sociais?",
+      "sugestaoNao": "Comparar fontes renováveis e não renováveis em quadro de vantagens e desvantagens.",
+      "sugestaoSimComMediacao": "Promover discussão guiada sobre alternativas sustentáveis para a comunidade local."
+    },
+    {
+      "id": "EM13CNT301",
+      "tipo": "Investigação Científica",
+      "pergunta": "Constrói questões, elabora hipóteses e analisa resultados de investigações científicas?",
+      "sugestaoNao": "Fornecer roteiro com etapas claras: Pergunta, Hipótese, O que foi observado e Conclusão.",
+      "sugestaoSimComMediacao": "Apoiar a interpretação de gráficos e tabelas simples obtidos em experimentos."
+    },
+    {
+      "id": "EM13CNT310",
+      "tipo": "Saúde Coletiva",
+      "pergunta": "Investiga e analisa efeitos de hábitos, vacinação e políticas públicas na saúde individual e coletiva?",
+      "sugestaoNao": "Usar infográficos oficiais de saúde com perguntas objetivas sobre prevenção e cuidados.",
+      "sugestaoSimComMediacao": "Incentivar a produção de cartaz ou resumo orientativo baseado em fontes confiáveis."
+    }
+  ]
+}

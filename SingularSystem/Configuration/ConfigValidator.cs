@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text;
 using Microsoft.Extensions.Configuration;
 
 namespace SingularSystem.Configuration
@@ -34,8 +35,24 @@ namespace SingularSystem.Configuration
             // 1. ConnectionStrings:DefaultConnection (Req 5.1)
             ValidateRequired(configuration, "ConnectionStrings:DefaultConnection", result);
 
-            // 2. JWTSecret (Req 5.2)
-            ValidateRequired(configuration, "JWTSecret", result);
+            // 2. JWTSecret / JwtIssuer / JwtAudience (Req 5.2, VULN-30)
+            var jwtSecret = configuration["JWTSecret"];
+            if (string.IsNullOrWhiteSpace(jwtSecret))
+            {
+                result.AddError("JWTSecret", "Variável ausente ou vazia.");
+            }
+            else if (Encoding.UTF8.GetByteCount(jwtSecret) < 32)
+            {
+                result.AddError("JWTSecret", "Deve possuir pelo menos 32 bytes em UTF-8.");
+            }
+
+            ValidateRequired(configuration, "JwtIssuer", result);
+
+            var jwtAudience = configuration["JwtAudience"] ?? configuration["JWTAudience"];
+            if (string.IsNullOrWhiteSpace(jwtAudience))
+            {
+                result.AddError("JwtAudience", "Variável ausente ou vazia.");
+            }
 
             // 3. Chaves S3 (Req 5.3)
             ValidateRequired(configuration, "S3BucketAccessKey", result);
