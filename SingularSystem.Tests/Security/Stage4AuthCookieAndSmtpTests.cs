@@ -1,14 +1,17 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using MailKit.Security;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using SingularSystem.Configuration;
+using SingularSystem.Controllers;
 using SingularSystem.Extensions;
 using SingularSystem.Services;
 using Xunit;
@@ -105,6 +108,47 @@ namespace SingularSystem.Tests.Security
                 NullLogger<SmtpEmailService>.Instance,
                 env);
             Assert.Equal(SecureSocketOptions.SslOnConnect, svc465.ResolveSocketOptions());
+        }
+
+        [Theory]
+        [InlineData("api.singularsystem.com.br", ".singularsystem.com.br")]
+        [InlineData("singularsystem.com.br", ".singularsystem.com.br")]
+        [InlineData("localhost", null)]
+        public void BuildAuthCookieOptionsCore_applies_domain_only_when_request_host_matches(string requestHost, string? expectedDomain)
+        {
+            var config = new ConfigurationBuilder()
+                .AddInMemoryCollection(new Dictionary<string, string?>
+                {
+                    ["AuthCookie:SameSite"] = "Lax",
+                    ["AuthCookie:Domain"] = ".singularsystem.com.br"
+                })
+                .Build();
+
+            var opts = UsersController.BuildAuthCookieOptionsCore(config, isHttps: true, requestHost: requestHost);
+
+            Assert.True(opts.HttpOnly);
+            Assert.True(opts.Secure);
+            Assert.Equal(SameSiteMode.Lax, opts.SameSite);
+            Assert.Equal(expectedDomain, opts.Domain);
+        }
+
+        [Fact]
+        public void Dockerfile_healthcheck_sets_allowed_host_header()
+        {
+            var dir = new DirectoryInfo(AppContext.BaseDirectory);
+            string? dockerfilePath = null;
+            while (dir != null)
+            {
+                var c1 = Path.Combine(dir.FullName, "SingularSystem", "Dockerfile");
+                if (File.Exists(c1)) { dockerfilePath = c1; break; }
+                var c2 = Path.Combine(dir.FullName, "singular-backend", "SingularSystem", "Dockerfile");
+                if (File.Exists(c2)) { dockerfilePath = c2; break; }
+                dir = dir.Parent;
+            }
+
+            Assert.NotNull(dockerfilePath);
+            var content = File.ReadAllText(dockerfilePath!);
+            Assert.Contains("-H \"Host: api.singularsystem.com.br\"", content);
         }
     }
 }

@@ -2246,18 +2246,22 @@ namespace SingularSystem.Controllers
             });
         }
 
-        private CookieOptions BuildAuthCookieOptions(DateTime? expiresAtUtc = null)
+        internal static CookieOptions BuildAuthCookieOptionsCore(
+            IConfiguration? configuration,
+            bool isHttps,
+            string? requestHost,
+            DateTime? expiresAtUtc = null)
         {
             var envName = Environment.GetEnvironmentVariable("ASPNETCORE_ENVIRONMENT");
             var isDevelopment = string.Equals(envName, "Development", StringComparison.OrdinalIgnoreCase);
-            var sameSiteRaw = _configuration?["AuthCookie:SameSite"];
+            var sameSiteRaw = configuration?["AuthCookie:SameSite"];
             var sameSite = sameSiteRaw?.Trim().ToLowerInvariant() switch
             {
                 "none" => SameSiteMode.None,
                 "strict" => SameSiteMode.Strict,
                 _ => SameSiteMode.Lax
             };
-            var secure = (Request?.IsHttps == true) || !isDevelopment || sameSite == SameSiteMode.None;
+            var secure = isHttps || !isDevelopment || sameSite == SameSiteMode.None;
 
             var options = new CookieOptions
             {
@@ -2267,12 +2271,33 @@ namespace SingularSystem.Controllers
                 Path = "/"
             };
 
+            var rawDomain = configuration?["AuthCookie:Domain"]?.Trim();
+            if (!string.IsNullOrEmpty(rawDomain) && !string.IsNullOrWhiteSpace(requestHost))
+            {
+                var normalizedDomain = rawDomain.TrimStart('.');
+                var hostOnly = requestHost.Trim();
+                if (hostOnly.Equals(normalizedDomain, StringComparison.OrdinalIgnoreCase) ||
+                    hostOnly.EndsWith("." + normalizedDomain, StringComparison.OrdinalIgnoreCase))
+                {
+                    options.Domain = rawDomain;
+                }
+            }
+
             if (expiresAtUtc.HasValue)
             {
                 options.Expires = new DateTimeOffset(DateTime.SpecifyKind(expiresAtUtc.Value, DateTimeKind.Utc));
             }
 
             return options;
+        }
+
+        private CookieOptions BuildAuthCookieOptions(DateTime? expiresAtUtc = null)
+        {
+            return BuildAuthCookieOptionsCore(
+                _configuration,
+                Request?.IsHttps == true,
+                Request?.Host.Host,
+                expiresAtUtc);
         }
 
         private void SetAuthCookie(string token, DateTime expiresAtUtc)
