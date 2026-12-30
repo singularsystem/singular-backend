@@ -383,6 +383,12 @@ namespace SingularSystem.Tests.Security
             var setup = await mfa.BeginSetupAsync(admin);
             Assert.True(setup.Success);
             Assert.StartsWith("otpauth://totp/", setup.Data!.OtpAuthUri);
+            Assert.NotNull(setup.Data.QrCodeDataUri);
+            Assert.StartsWith("data:image/svg+xml;base64,", setup.Data.QrCodeDataUri);
+            var decodedSvg = System.Text.Encoding.UTF8.GetString(
+                Convert.FromBase64String(setup.Data.QrCodeDataUri["data:image/svg+xml;base64,".Length..]));
+            Assert.Contains("<svg", decodedSvg, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("<script", decodedSvg, StringComparison.OrdinalIgnoreCase);
 
             var validCode = ComputeTotp(setup.Data!.SharedKey);
             var enable = await mfa.EnableAsync(admin, new[] { "Admin" }, validCode);

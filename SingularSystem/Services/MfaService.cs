@@ -67,12 +67,15 @@ namespace SingularSystem.Services
                 UrlEncoder.Default.Encode(email),
                 unformattedKey);
 
+            var qrSvg = QrCodeSvg.Render(otpUri, sizePx: 200);
+            var qrCodeDataUri = "data:image/svg+xml;base64," + Convert.ToBase64String(Encoding.UTF8.GetBytes(qrSvg));
+
             return new MfaOperationResult<MfaSetupDto>(
                 true,
                 200,
                 null,
-                "Chave TOTP gerada. Confirme com um código de 6 dígitos do seu aplicativo autenticador.",
-                new MfaSetupDto(unformattedKey!, formatted, otpUri));
+                "QR Code e chave TOTP gerados. Escaneie com seu aplicativo autenticador e confirme com o código de 6 dígitos.",
+                new MfaSetupDto(unformattedKey!, formatted, otpUri, qrCodeDataUri));
         }
 
         public async Task<MfaOperationResult<MfaRecoveryCodesDto>> EnableAsync(

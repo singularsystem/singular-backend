@@ -13,7 +13,8 @@ namespace SingularSystem.Domain.Security
     public sealed record MfaSetupDto(
         string SharedKey,
         string FormattedSharedKey,
-        string OtpAuthUri);
+        string OtpAuthUri,
+        string? QrCodeDataUri = null);
 
     public sealed record MfaEnableRequest(string Code);
 
