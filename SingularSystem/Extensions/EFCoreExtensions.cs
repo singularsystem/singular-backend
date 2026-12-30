@@ -10,6 +10,7 @@ namespace SingularSystem.Extensions
         {
             services.AddSingleton(ConcurrencyStampInterceptor.Instance);
             services.AddSingleton(AdminAuditImmutabilityInterceptor.Instance);
+            services.AddSingleton(SecurityAuditImmutabilityInterceptor.Instance);
 
             services.AddDbContext<AppDbContext>((sp, options) =>
                     options.UseSqlServer(
@@ -21,7 +22,8 @@ namespace SingularSystem.Extensions
                     )
                     .AddInterceptors(
                         sp.GetRequiredService<ConcurrencyStampInterceptor>(),
-                        sp.GetRequiredService<AdminAuditImmutabilityInterceptor>()
+                        sp.GetRequiredService<AdminAuditImmutabilityInterceptor>(),
+                        sp.GetRequiredService<SecurityAuditImmutabilityInterceptor>()
                     )
             );
 

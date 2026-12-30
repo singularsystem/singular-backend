@@ -14,6 +14,7 @@ namespace SingularSystem.Controllers
 {
     [Authorize]
     [NoSecretary]
+    [PlanFeatureAuthorize("Empresa", "Publico")]
     [Route("api/v1/psychopedagogue-reports")]
     [ApiController]
     public class PsychopedagogueReportsController : BaseController
@@ -34,6 +35,7 @@ namespace SingularSystem.Controllers
         }
 
         #region GET
+        [Authorize(Policy = "ClinicalReadAccess")]
         [HttpGet]
         public async Task<IActionResult> GetPsychopedagogueReports([FromQuery] int page = 1, [FromQuery] int pageSize = 10, [FromQuery] string searchTerm = "")
         {
@@ -44,6 +46,12 @@ namespace SingularSystem.Controllers
                 page = Math.Max(page, 1);
                 var skip = (page - 1) * pageSize;
 
+                var currentUser = await _userManager.FindByIdAsync(CurrentUserId);
+                if (currentUser == null) return Unauthorized();
+
+                var roles = await _userManager.GetRolesAsync(currentUser);
+                var isAdmin = roles.Contains("Admin");
+
                 var query = _appDbContext.PsychopedagogueReports.Include(s => s.Student).Include(st => st.Student!.School)
                                          .Include(u => u.User)
                                          .Include(p => p.PsychopedagogueQuestionnaire)
@@ -51,7 +59,7 @@ namespace SingularSystem.Controllers
                                          .Include(c => c.CARSQuestionnaire)
                                          .Include(m => m.MCHATQuestionnaire)
                                          .AsNoTracking()
-                                         .WhereStudentInTenant(TenantContext);
+                                         .WhereStudentInTenant(TenantContext, isAdmin);
 
                 if (!string.IsNullOrWhiteSpace(searchTerm))
                 {
@@ -59,12 +67,6 @@ namespace SingularSystem.Controllers
                     query = query.Where(s => s.Student != null &&
                         s.Student.FullName.ToLower().Contains(term));
                 }
-
-                var currentUser = await _userManager.FindByIdAsync(CurrentUserId);
-                if (currentUser == null) return Unauthorized();
-
-                var roles = await _userManager.GetRolesAsync(currentUser);
-                var isAdmin = roles.Contains("Admin");
 
                 if (TenantContext?.IsPrivatePlan != true && !isAdmin)
                 {
@@ -132,6 +134,7 @@ namespace SingularSystem.Controllers
             }
         }
 
+        [Authorize(Policy = "ClinicalReadAccess")]
         [HttpGet("{id}")]
         public async Task<IActionResult> GetPsychopedagogueReport(Guid id)
         {
@@ -176,71 +179,9 @@ namespace SingularSystem.Controllers
                 var roles = await _userManager.GetRolesAsync(user);
                 var isAdmin = roles.Contains("Admin");
 
-                if (report.Student != null && IsOutsideTenant(user, report.Student, roles))
+                if (!isAdmin && (report.Student == null || !HasStudentAccess(user, report.Student, roles)))
                 {
                     return StatusCode(403, DocumentAccessDenied.Body());
-                }
-
-                if (!isAdmin)
-                {
-                    if (roles.Contains("Principal"))
-                    {
-                        if (user.SchoolID != null)
-                        {
-                            if (report.Student?.SchoolID != user.SchoolID)
-                            {
-                                _logger.LogWarning(
-                                    "Usuário {UserId} tentou acessar relatório psicopedagógico {ReportId} sem permissão (escola divergente)",
-                                    CurrentUserId,
-                                    id
-                                );
-                                return StatusCode(403, new ApiResponse<object>
-                                {
-                                    Success = false,
-                                    Message = "Você não tem permissão para acessar este relatório."
-                                });
-                            }
-                        }
-                        else
-                        {
-                            bool sameMunicipality = (report.Student?.City == user.City && report.Student?.State == user.State) ||
-                                                    (report.Student?.School != null && report.Student.School.City == user.City && report.Student.School.State == user.State);
-                            if (!sameMunicipality)
-                            {
-                                _logger.LogWarning(
-                                    "Usuário {UserId} tentou acessar relatório psicopedagógico {ReportId} sem permissão (município divergente)",
-                                    CurrentUserId,
-                                    id
-                                );
-                                return StatusCode(403, new ApiResponse<object>
-                                {
-                                    Success = false,
-                                    Message = "Você não tem permissão para acessar este relatório."
-                                });
-                            }
-                        }
-                    }
-                    else if (roles.Contains("Coordinator") || roles.Contains("Teacher") || roles.Contains("Psychologist") || roles.Contains("SocialWork") ||
-                             roles.Contains("MunicipalManager") || roles.Contains("Secretary") ||
-                             roles.Contains("Psychopedagogue"))
-                    {
-                        bool sameMunicipality = (report.Student?.City == user.City && report.Student?.State == user.State) ||
-                                                (report.Student?.School != null && report.Student.School.City == user.City && report.Student.School.State == user.State);
-
-                        if (!sameMunicipality)
-                        {
-                            _logger.LogWarning(
-                                "Usuário {UserId} tentou acessar relatório psicopedagógico {ReportId} sem permissão (município divergente)",
-                                CurrentUserId,
-                                id
-                            );
-                            return StatusCode(403, new ApiResponse<object>
-                            {
-                                Success = false,
-                                Message = "Você não tem permissão para acessar este relatório."
-                            });
-                        }
-                    }
                 }
 
                 var userSummary = await _userSummaryFactory.CreateAsync(report.PsychopedagogueQuestionnaire?.User);

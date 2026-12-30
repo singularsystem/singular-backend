@@ -55,6 +55,7 @@ public class AdminIssuerProfileController : BaseController
     }
 
     [HttpPut]
+    [SingularSystem.Filters.AdminAudited("AdminUpdateIssuerProfile")]
     public async Task<ActionResult<IssuerProfileResponse>> UpdateProfile(
         string userId,
         [FromBody] UpdateIssuerProfileRequest request,
@@ -89,6 +90,7 @@ public class AdminIssuerProfileController : BaseController
     }
 
     [HttpPost("logo")]
+    [SingularSystem.Filters.AdminAudited("AdminUploadIssuerLogo")]
     public async Task<ActionResult<IssuerLogoUploadResponse>> UploadLogo(
         string userId,
         IFormFile? file,

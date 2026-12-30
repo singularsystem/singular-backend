@@ -1,0 +1,34 @@
+{
+  "subject": "Matemática",
+  "serie": "3º Ano - Ensino Médio",
+  "questions": [
+    {
+      "id": "EM13MAT203",
+      "tipo": "Educação Financeira",
+      "pergunta": "Aplica conceitos matemáticos no planejamento financeiro, comparando taxas, parcelas e juros compostos?",
+      "sugestaoNao": "Simular compras à vista x parceladas com tabela simplificada e uso de calculadora financeira.",
+      "sugestaoSimComMediacao": "Discutir cenários reais de orçamento pessoal com apoio de planilha guiada."
+    },
+    {
+      "id": "EM13MAT406",
+      "tipo": "Análise de Dados e Gráficos",
+      "pergunta": "Constrói e interpreta gráficos e indicadores estatísticos (amplitude, desvio, média ponderada)?",
+      "sugestaoNao": "Priorizar leitura visual de gráficos de barras/linhas e comparação direta de médias simples.",
+      "sugestaoSimComMediacao": "Usar passos estruturados para ler eixos, escalas e legendas antes de tirar conclusões."
+    },
+    {
+      "id": "EM13MAT501",
+      "tipo": "Geometria Analítica",
+      "pergunta": "Investiga relações entre pontos, distâncias e retas no plano cartesiano?",
+      "sugestaoNao": "Trabalhar em malha quadriculada marcando coordenadas e contando deslocamentos horizontais/verticais.",
+      "sugestaoSimComMediacao": "Relacionar distância entre pontos ao Teorema de Pitágoras com esquema visual."
+    },
+    {
+      "id": "EM13MAT311",
+      "tipo": "Probabilidade Aplicada",
+      "pergunta": "Identifica e calcula a probabilidade de eventos em pesquisas, jogos ou fenômenos cotidianos?",
+      "sugestaoNao": "Representar probabilidade como fração (favoráveis/total) e converter para porcentagem com apoio visual.",
+      "sugestaoSimComMediacao": "Propor conferência com exemplos concretos de urnas, dados ou sorteios."
+    }
+  ]
+}

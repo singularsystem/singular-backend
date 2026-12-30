@@ -1,0 +1,27 @@
+{
+  "subject": "História",
+  "serie": "2º Ano - Ensino Médio",
+  "questions": [
+    {
+      "id": "EM13CHS103",
+      "tipo": "Pensamento Crítico",
+      "pergunta": "Elabora hipóteses e argumentos sobre processos políticos e sociais da modernidade e do Brasil?",
+      "sugestaoNao": "Trabalhar causa e consequência em fluxogramas curtos (o que aconteceu -> por quê -> resultado).",
+      "sugestaoSimComMediacao": "Fornecer frases de apoio para estruturar justificativas históricas por escrito ou oralmente."
+    },
+    {
+      "id": "EM13CHS401",
+      "tipo": "Trabalho e Economia",
+      "pergunta": "Identifica relações entre formas de trabalho, industrialização e transformações sociais?",
+      "sugestaoNao": "Comparar imagens de trabalho artesanal e industrial listando mudanças visíveis no cotidiano.",
+      "sugestaoSimComMediacao": "Conectar as mudanças históricas às profissões atuais com perguntas orientadoras."
+    },
+    {
+      "id": "EM13CHS601",
+      "tipo": "Cidadania e Direitos",
+      "pergunta": "Identifica e analisa demandas históricas de grupos sociais por direitos e inclusão?",
+      "sugestaoNao": "Estudar marcos históricos de direitos civis em textos curtos com glossário de termos.",
+      "sugestaoSimComMediacao": "Relacionar conquistas históricas à Constituição e ao cotidiano escolar."
+    }
+  ]
+}

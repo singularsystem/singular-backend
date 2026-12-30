@@ -555,6 +555,28 @@ namespace SingularSystem.Services
 
             if (existingUser is not null)
             {
+                var existingRoles = await _userManager.GetRolesAsync(existingUser);
+                if (existingRoles.Any(r => r.Equals("Admin", StringComparison.OrdinalIgnoreCase)))
+                {
+                    Reject(
+                        actionName,
+                        existingUser.Id,
+                        StatusCodes.Status409Conflict,
+                        "ADMIN_ACCOUNT_FORBIDDEN",
+                        "Contas administrativas da plataforma não podem ser convertidas em assinatura de tenant.");
+                }
+
+                if (!string.IsNullOrWhiteSpace(existingUser.TenantId) &&
+                    !string.Equals(existingUser.TenantId, existingUser.Id, StringComparison.Ordinal))
+                {
+                    Reject(
+                        actionName,
+                        existingUser.TenantId,
+                        StatusCodes.Status409Conflict,
+                        "SUBORDINATE_ACCOUNT_FORBIDDEN",
+                        "Contas subordinadas a uma escola não podem receber assinatura própria.");
+                }
+
                 var candidateTenantId = string.IsNullOrWhiteSpace(existingUser.TenantId)
                     ? existingUser.Id
                     : existingUser.TenantId;
@@ -563,6 +585,16 @@ namespace SingularSystem.Services
                     .AsNoTracking()
                     .Where(s => s.TenantId == candidateTenantId)
                     .ToListAsync(ct);
+
+                if (existingSubs.Count == 0)
+                {
+                    Reject(
+                        actionName,
+                        existingUser.Id,
+                        StatusCodes.Status409Conflict,
+                        "PUBLIC_USER_CONVERSION_FORBIDDEN",
+                        "Este e-mail pertence a uma conta da rede pública sem assinatura cancelada prévia.");
+                }
 
                 var hasBlockingSub = existingSubs.Any(s =>
                     s.Status == SubscriptionStatus.Active ||

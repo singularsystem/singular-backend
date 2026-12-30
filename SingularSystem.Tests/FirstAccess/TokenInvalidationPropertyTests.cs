@@ -11,6 +11,7 @@ using SingularSystem.Controllers;
 using SingularSystem.Controllers.Integrations;
 using SingularSystem.Models;
 using SingularSystem.Models.Entities;
+using SingularSystem.Security;
 using SingularSystem.Services;
 using SingularSystem.Tests.Checkout;
 
@@ -67,11 +68,13 @@ namespace SingularSystem.Tests.FirstAccess
                     return false.ToProperty().Label($"ResendFirstAccessAsync falhou: found={found}, error={error}.");
                 }
 
-                var newToken = _harness.Scheduler.EnqueuedEmails[0].FirstAccessToken;
-                if (string.IsNullOrWhiteSpace(newToken))
+                var protectedNewToken = _harness.Scheduler.EnqueuedEmails[0].FirstAccessToken;
+                if (string.IsNullOrWhiteSpace(protectedNewToken) ||
+                    !protectedNewToken.StartsWith(CheckoutPayloadProtector.ProtectedTokenPrefix, StringComparison.Ordinal))
                 {
-                    return false.ToProperty().Label("Novo token não foi gerado no reenvio.");
+                    return false.ToProperty().Label("Novo token não foi protegido corretamente no reenvio.");
                 }
+                var newToken = _harness.Protector.UnprotectToken(protectedNewToken);
 
                 var firstAccessController = new UsersFirstAccessController(_harness.ProvisioningService, _harness.UserManager)
                 {

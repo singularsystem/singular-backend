@@ -459,13 +459,42 @@ namespace SingularSystem.Tests
             }
 
             var devJson = System.IO.File.ReadAllText(Path.Combine(projectDir, "appsettings.Development.json"));
-            Assert.DoesNotContain("REDACTED_HISTORICAL_SECRET", devJson, StringComparison.Ordinal);
-            Assert.DoesNotContain("REDACTED_HISTORICAL_SECRET", devJson, StringComparison.Ordinal);
+            using (var devDoc = JsonDocument.Parse(devJson))
+            {
+                static bool IsPlaceholderOrEmpty(string? v) =>
+                    string.IsNullOrWhiteSpace(v)
+                    || v.StartsWith("DEV_", StringComparison.Ordinal)
+                    || v.StartsWith("DUMMY_", StringComparison.Ordinal)
+                    || v.StartsWith("REPLACE_", StringComparison.Ordinal)
+                    || v.StartsWith("dev-", StringComparison.OrdinalIgnoreCase);
+
+                if (devDoc.RootElement.TryGetProperty("IntegrationSettings", out var devInt)
+                    && devInt.TryGetProperty("ApiKey", out var devApiKey))
+                {
+                    Assert.True(IsPlaceholderOrEmpty(devApiKey.GetString()),
+                        "appsettings.Development.json não deve conter IntegrationSettings:ApiKey real.");
+                }
+
+                if (devDoc.RootElement.TryGetProperty("JWTSecret", out var devJwt))
+                {
+                    Assert.True(IsPlaceholderOrEmpty(devJwt.GetString()),
+                        "appsettings.Development.json não deve conter JWTSecret real.");
+                }
+
+                if (devDoc.RootElement.TryGetProperty("Smtp", out var devSmtp)
+                    && devSmtp.TryGetProperty("Password", out var devSmtpPass))
+                {
+                    Assert.True(IsPlaceholderOrEmpty(devSmtpPass.GetString()),
+                        "appsettings.Development.json não deve conter Smtp:Password real.");
+                }
+            }
 
             var configMissingKey = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["ConnectionStrings:DefaultConnection"] = "Host=localhost;Database=singular_test",
                 ["JWTSecret"] = "a_very_secret_key_32_bytes_long_minimum!",
+                ["JwtIssuer"] = "SingularSystem",
+                ["JwtAudience"] = "SingularSystem",
                 ["S3BucketAccessKey"] = "key",
                 ["S3BucketSecretKey"] = "secret",
                 ["S3BucketName"] = "bucket",

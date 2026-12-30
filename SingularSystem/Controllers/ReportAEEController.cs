@@ -19,7 +19,7 @@ using System.Security.Claims;
 
 namespace SingularSystem.Controllers
 {
-    [Authorize]
+    [Authorize(Policy = "ReportAeeAccess")]
     [Route("api/v1/report-aee")]
     [ApiController]
     public class ReportAEEController : BaseController
@@ -78,10 +78,22 @@ namespace SingularSystem.Controllers
                 query = query.Where(s => s.School != null && s.School.ID == schoolGuid);
 
             var roles = await _userManager.GetRolesAsync(currentUser);
+            var isAdmin = roles.Contains("Admin");
 
-            if (roles.Contains("MunicipalManager") || roles.Contains("Secretary") || roles.Contains("Coordinator"))
+            if (!isAdmin)
             {
-                query = query.Where(s => (s.City == currentUser.City && s.State == currentUser.State) || (s.School != null && s.School.City == currentUser.City && s.School.State == currentUser.State));
+                query = query.Where(s => s.TenantId == null || s.TenantId == "");
+
+                if (string.IsNullOrWhiteSpace(currentUser.City) || string.IsNullOrWhiteSpace(currentUser.State))
+                {
+                    query = currentUser.SchoolID.HasValue
+                        ? query.Where(s => s.SchoolID == currentUser.SchoolID.Value)
+                        : query.Where(_ => false);
+                }
+                else
+                {
+                    query = query.Where(s => (s.City == currentUser.City && s.State == currentUser.State) || (s.School != null && s.School.City == currentUser.City && s.School.State == currentUser.State));
+                }
             }
 
             return query;
@@ -425,11 +437,12 @@ namespace SingularSystem.Controllers
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, ex.Message);
+                SingularSystem.Security.LogSanitizer.LogSanitizedException(_logger, "ReportAEEController.GetReportAEE", ex);
                 return BadRequest(new ApiResponse<object>
                 {
                     Success = false,
-                    Message = $"Erro ao retornar o relatório AEE geral. {ex.Message}"
+                    Message = "Erro ao retornar o relatório AEE geral.",
+                    Data = new { TraceId = HttpContext?.TraceIdentifier }
                 });
             }
         }
@@ -503,6 +516,7 @@ namespace SingularSystem.Controllers
 
                 var totalReports = await query.CountAsync();
                 var students = await query.OrderByDescending(s => s.CreatedAt)
+                                          .Take(500)
                                           .Select(s => new
                                           {
                                               Student = s,
@@ -660,11 +674,12 @@ namespace SingularSystem.Controllers
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, ex.Message);
+                SingularSystem.Security.LogSanitizer.LogSanitizedException(_logger, "ReportAEEController.GetReportAEE", ex);
                 return BadRequest(new ApiResponse<object>()
                 {
                     Success = false,
-                    Message = $"Erro ao retornar o relatório AEE geral. {ex.Message}"
+                    Message = "Erro ao retornar o relatório AEE geral.",
+                    Data = new { TraceId = HttpContext?.TraceIdentifier }
                 });
             }
         }

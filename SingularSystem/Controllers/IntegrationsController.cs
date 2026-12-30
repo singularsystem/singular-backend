@@ -7,6 +7,7 @@ using SingularSystem.Models.Entities;
 using SingularSystem.Models.Enums;
 using SingularSystem.Security;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 
 namespace SingularSystem.Controllers
@@ -64,6 +65,7 @@ namespace SingularSystem.Controllers
         }
 
         [HttpGet("activities-summary")]
+        [EnableRateLimiting("integrations-api")]
         public async Task<IActionResult> GetActivitiesSummary(
             [FromQuery] string? state,
             [FromQuery] string? city,

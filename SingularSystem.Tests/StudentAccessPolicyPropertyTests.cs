@@ -139,11 +139,17 @@ namespace SingularSystem.Tests
             var policyResult = policy.CanAccess(user, student, roles, tenantContext);
 
             var legacyResult = LegacyAccessHelper.LegacyHasStudentAccess(user, student, roles, tenantContext);
+            var expectedResult =
+                role != "Admin"
+                && tenantContext?.IsPrivatePlan != true
+                && !string.IsNullOrEmpty(studentTenantId)
+                    ? false
+                    : legacyResult;
 
             var controller = new TestController(policy, tenantContext);
             var controllerResult = controller.InvokeHasStudentAccess(user, student, roles);
 
-            return policyResult == legacyResult && controllerResult == policyResult;
+            return policyResult == expectedResult && controllerResult == policyResult;
         }
     }
 }

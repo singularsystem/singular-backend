@@ -79,6 +79,9 @@ namespace SingularSystem.Services
             if (document == null)
                 return;
 
+            if (DocumentImmutabilityPolicy.Default.IsImmutable(document))
+                throw new InvalidOperationException(DocumentImmutabilityPolicy.ImmutableErrorMessage);
+
             document.DocumentStatus = Status.InProgress;
             document.UnifiedAt = null;
 

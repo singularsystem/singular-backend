@@ -18,6 +18,7 @@ using SingularSystem.Domain.Plans;
 using SingularSystem.Domain.Tenancy;
 using SingularSystem.DTOs.ReportAEE;
 using SingularSystem.DTOs.Students;
+using SingularSystem.Hubs;
 using SingularSystem.Interfaces;
 using SingularSystem.Models;
 using SingularSystem.Models.Entities;

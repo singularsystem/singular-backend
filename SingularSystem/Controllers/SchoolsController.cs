@@ -1,4 +1,5 @@
-﻿using SingularSystem.DTOs.Schools;
+﻿using SingularSystem.Authorization;
+using SingularSystem.DTOs.Schools;
 using SingularSystem.Mappers;
 using SingularSystem.Models;
 using SingularSystem.Models.Entities;
@@ -12,9 +13,10 @@ using System.Security.Claims;
 
 namespace SingularSystem.Controllers
 {
+    [Authorize]
     [Route("api/v1/[controller]")]
     [ApiController]
-    public class SchoolsController : ControllerBase
+    public class SchoolsController : BaseController
     {
         private readonly UserManager<ApplicationUser> _userManager;
         private readonly AppDbContext _appDbContext;
@@ -29,8 +31,8 @@ namespace SingularSystem.Controllers
             _notificationService = notificationService;
         }
 
-        //[Authorize(Roles = "Admin,Secretary")]
-        [Authorize]
+        [Authorize(Policy = "AdminOrSecretary")]
+        [PlanFeatureAuthorize("Publico")]
         [HttpPost]
         public async Task<IActionResult> CreateSchool([FromBody] SchoolRequest model)
         {
@@ -42,20 +44,28 @@ namespace SingularSystem.Controllers
                 }
 
                 var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
-                var user = await _appDbContext.Users.FirstOrDefaultAsync(u => u.Id == userId);
+                var user = await _userManager.FindByIdAsync(userId ?? string.Empty);
 
                 if (user == null)
                     return Unauthorized(new ApiResponse<object> { Success = false, Message = "Usuário não encontrado." });
 
-                if (User.IsInRole("Secretary"))
+                var roles = await _userManager.GetRolesAsync(user);
+                var isAdmin = roles.Contains("Admin");
+
+                if (!isAdmin)
                 {
-                    if (!string.Equals(user.City, model.City, StringComparison.OrdinalIgnoreCase) ||
-                        !string.Equals(user.State, model.State, StringComparison.OrdinalIgnoreCase))
+                    if (TenantContext?.IsPrivatePlan == true)
                     {
-                        return BadRequest(new ApiResponse<object>
+                        return Forbid();
+                    }
+
+                    if (!Helpers.CityMatches(user.City, model.City) ||
+                        !Helpers.StateMatches(user.State, model.State))
+                    {
+                        return StatusCode(StatusCodes.Status403Forbidden, new ApiResponse<object>
                         {
                             Success = false,
-                            Message = "Secretário só pode criar escolas na mesma cidade e estado do seu cadastro."
+                            Message = "Sem permissão para criar escolas fora da cidade e estado do seu cadastro."
                         });
                     }
                 }
@@ -132,6 +142,43 @@ namespace SingularSystem.Controllers
                 page = Math.Max(page, 1);
                 var skip = (page - 1) * pageSize;
 
+                var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+                if (string.IsNullOrEmpty(userId))
+                {
+                    return Unauthorized();
+                }
+
+                var user = await _userManager.FindByIdAsync(userId);
+                if (user == null)
+                {
+                    return Unauthorized();
+                }
+
+                var roles = await _userManager.GetRolesAsync(user);
+                var isAdmin = roles.Contains("Admin");
+
+                if (!isAdmin && TenantContext?.IsPrivatePlan == true)
+                {
+                    return Ok(new ApiResponse<List<SchoolResponse>>
+                    {
+                        Success = true,
+                        Message = "Lista de escolas retornada com sucesso",
+                        Data = new List<SchoolResponse>(),
+                        Total = 0
+                    });
+                }
+
+                if (!isAdmin && (string.IsNullOrWhiteSpace(user.City) || string.IsNullOrWhiteSpace(user.State)))
+                {
+                    return Ok(new ApiResponse<List<SchoolResponse>>
+                    {
+                        Success = true,
+                        Message = "Lista de escolas retornada com sucesso",
+                        Data = new List<SchoolResponse>(),
+                        Total = 0
+                    });
+                }
+
                 var query = _appDbContext.Schools.Include(s => s.Students)
                                                  .AsNoTracking()
                                                  .Where(s => s.Name.Contains(searchTerm));
@@ -146,50 +193,38 @@ namespace SingularSystem.Controllers
                     query = query.Where(s => s.City == city);
                 }
 
-                if (!query.Any())
-                {
-                    return Ok(new ApiResponse<object>
-                    {
-                        Success = true,
-                        Message = "Nenhuma escola foi cadastrado ainda"
-                    });
-                }
-
-                var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
-
-                if (string.IsNullOrEmpty(userId))
-                {
-                    return Unauthorized();
-                }
-
-                var user = await _userManager.FindByIdAsync(userId);
-
-                if (user == null)
-                {
-
-                    return NotFound(new ApiResponse<object>
-                    {
-                        Success = false,
-                        Message = $"Usuário com ID {userId} não foi encontrado"
-                    });
-                }
-
-                var roles = await _userManager.GetRolesAsync(user);
-                var isAdmin = roles.Contains("Admin") || roles.Contains("AdminMaster");
+                int totalSchools;
+                List<School> schools;
 
                 if (!isAdmin)
                 {
-                    query = query.Where(p => p.City == user.City &&
-                                             (string.IsNullOrEmpty(user.State) || p.State == user.State));
+                    var candidates = await query.OrderBy(u => u.CreatedAt).AsSplitQuery().ToListAsync();
+                    var scoped = candidates
+                        .Where(p => Helpers.CityMatches(p.City, user.City) && Helpers.StateMatches(p.State, user.State))
+                        .ToList();
+                    totalSchools = scoped.Count;
+                    schools = scoped.Skip(skip).Take(pageSize).ToList();
+                }
+                else
+                {
+                    totalSchools = await query.CountAsync();
+                    schools = await query.OrderBy(u => u.CreatedAt)
+                                         .Skip(skip)
+                                         .Take(pageSize)
+                                         .AsSplitQuery()
+                                         .ToListAsync();
                 }
 
-                var totalSchools = await query.CountAsync();
-
-                var schools = await query.OrderBy(u => u.CreatedAt)
-                                   .Skip(skip)
-                                   .Take(pageSize)
-                                   .AsSplitQuery()
-                                   .ToListAsync();
+                if (schools.Count == 0)
+                {
+                    return Ok(new ApiResponse<List<SchoolResponse>>
+                    {
+                        Success = true,
+                        Message = "Nenhuma escola foi cadastrada ainda",
+                        Data = new List<SchoolResponse>(),
+                        Total = totalSchools
+                    });
+                }
 
                 var response = schools.Select(SchoolMapper.ToResponse).ToList();
 
@@ -203,21 +238,50 @@ namespace SingularSystem.Controllers
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex.Message);
+                SingularSystem.Security.LogSanitizer.LogSanitizedException(_logger, "SchoolsController.GetSchools", ex);
                 return BadRequest(new ApiResponse<object>()
                 {
                     Success = false,
-                    Message = $"Ocorreu um erro ao retornar escolas. {ex.Message}"
+                    Message = "Ocorreu um erro ao retornar escolas.",
+                    Data = new { TraceId = HttpContext?.TraceIdentifier }
                 });
             }
         }
 
+        [Authorize]
         [HttpGet("city/{city}")]
         public async Task<IActionResult> GetAllSchoolsByCity(string city, [FromQuery] string? state = null)
         {
             try
             {
+                var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+                if (string.IsNullOrEmpty(userId))
+                {
+                    return Unauthorized();
+                }
+
+                var user = await _userManager.FindByIdAsync(userId);
+                if (user == null)
+                {
+                    return Unauthorized();
+                }
+
+                var roles = await _userManager.GetRolesAsync(user);
+                var isAdmin = roles.Contains("Admin");
+
+                if (!isAdmin && (TenantContext?.IsPrivatePlan == true || !Helpers.CityMatches(user.City, city)))
+                {
+                    return Ok(new ApiResponse<List<SchoolResponse>>
+                    {
+                        Success = true,
+                        Message = $"Nenhuma escola foi cadastrada ainda para a cidade {city}",
+                        Data = new List<SchoolResponse>(),
+                        Total = 0
+                    });
+                }
+
                 var query = _appDbContext.Schools.Include(s => s.Students)
+                                                 .AsNoTracking()
                                                  .AsSplitQuery()
                                                  .Where(temp => temp.City == city);
 
@@ -227,6 +291,13 @@ namespace SingularSystem.Controllers
                 }
 
                 var schools = await query.ToListAsync();
+
+                if (!isAdmin)
+                {
+                    schools = schools
+                        .Where(s => Helpers.CityMatches(s.City, user.City) && Helpers.StateMatches(s.State, user.State))
+                        .ToList();
+                }
 
                 if (schools == null || schools.Count == 0)
                 {
@@ -249,11 +320,12 @@ namespace SingularSystem.Controllers
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex.Message);
+                SingularSystem.Security.LogSanitizer.LogSanitizedException(_logger, "SchoolsController.GetSchools", ex);
                 return BadRequest(new ApiResponse<object>()
                 {
                     Success = false,
-                    Message = $"Ocorreu um erro ao retornar escolas. {ex.Message}"
+                    Message = "Ocorreu um erro ao retornar escolas.",
+                    Data = new { TraceId = HttpContext?.TraceIdentifier }
                 });
             }
         }
@@ -264,7 +336,19 @@ namespace SingularSystem.Controllers
         {
             try
             {
-                var school = await _appDbContext.Schools.Include(s => s.Students).AsSplitQuery().FirstOrDefaultAsync(temp => temp.ID == id);
+                var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+                var user = !string.IsNullOrEmpty(userId) ? await _userManager.FindByIdAsync(userId) : null;
+                if (user == null) return Unauthorized();
+
+                var roles = await _userManager.GetRolesAsync(user);
+                var isAdmin = roles.Contains("Admin");
+
+                if (!isAdmin && TenantContext?.IsPrivatePlan == true)
+                {
+                    return Forbid();
+                }
+
+                var school = await _appDbContext.Schools.Include(s => s.Students).AsNoTracking().AsSplitQuery().FirstOrDefaultAsync(temp => temp.ID == id);
 
                 if (school == null)
                 {
@@ -273,6 +357,11 @@ namespace SingularSystem.Controllers
                         Success = false,
                         Message = $"Escola com ID {id} não encontrada"
                     });
+                }
+
+                if (!isAdmin && (!Helpers.CityMatches(user.City, school.City) || !Helpers.StateMatches(user.State, school.State)))
+                {
+                    return Forbid();
                 }
 
                 var schoolResponse = SchoolMapper.ToResponse(school);
@@ -286,17 +375,18 @@ namespace SingularSystem.Controllers
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex.Message);
+                SingularSystem.Security.LogSanitizer.LogSanitizedException(_logger, "SchoolsController.GetSchool", ex);
                 return BadRequest(new ApiResponse<object>()
                 {
                     Success = false,
-                    Message = $"Ocorreu um erro ao retornar escola. {ex.Message}"
+                    Message = "Ocorreu um erro ao retornar escola.",
+                    Data = new { TraceId = HttpContext?.TraceIdentifier }
                 });
             }
         }
 
-        //[Authorize(Roles = "Admin,Secretary,Principal,Coordinator")]
-        [Authorize]
+        [Authorize(Roles = "Admin,Secretary,Principal,Coordinator")]
+        [PlanFeatureAuthorize("Publico")]
         [HttpPut]
         public async Task<IActionResult> UpdateSchool([FromBody] SchoolUpdateRequest model)
         {
@@ -307,6 +397,13 @@ namespace SingularSystem.Controllers
                     return ValidationProblem();
                 }
 
+                var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+                var user = !string.IsNullOrEmpty(userId) ? await _userManager.FindByIdAsync(userId) : null;
+                if (user == null) return Unauthorized();
+
+                var roles = await _userManager.GetRolesAsync(user);
+                var isAdmin = roles.Contains("Admin");
+
                 var school = await _appDbContext.Schools.FirstOrDefaultAsync(s => s.ID == model.ID);
 
                 if (school == null)
@@ -316,6 +413,22 @@ namespace SingularSystem.Controllers
                         Success = false,
                         Message = $"Escola com ID {model.ID} não encontrada"
                     });
+                }
+
+                if (!isAdmin)
+                {
+                    if (TenantContext?.IsPrivatePlan == true ||
+                        !Helpers.CityMatches(user.City, school.City) ||
+                        !Helpers.StateMatches(user.State, school.State) ||
+                        !Helpers.CityMatches(user.City, model.City) ||
+                        !Helpers.StateMatches(user.State, model.State))
+                    {
+                        return StatusCode(StatusCodes.Status403Forbidden, new ApiResponse<object>
+                        {
+                            Success = false,
+                            Message = "Sem permissão para atualizar escolas fora do seu município/estado."
+                        });
+                    }
                 }
 
                 if (model.Name == school.Name && model.City == school.City && model.State == school.State && model.PrincipalID == school.PrincipalID)
@@ -337,8 +450,6 @@ namespace SingularSystem.Controllers
                 
                 _appDbContext.Schools.Update(school);
                 await _appDbContext.SaveChangesAsync();
-
-                var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
 
                 await _appDbContext.Logs.AddAsync(new Log
                 {
@@ -384,8 +495,8 @@ namespace SingularSystem.Controllers
             }
         }
 
-        //[Authorize(Roles = "Admin,Secretary,Principal,Coordinator")]
-        [Authorize]
+        [Authorize(Roles = "Admin,Secretary,Principal,Coordinator")]
+        [PlanFeatureAuthorize("Publico")]
         [HttpDelete("{id}")]
         public async Task<IActionResult> DeactivateSchool(Guid id, [FromQuery] bool confirmDeletion)
         {
@@ -395,6 +506,13 @@ namespace SingularSystem.Controllers
                 {
                     return ValidationProblem();
                 }
+
+                var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+                var user = !string.IsNullOrEmpty(userId) ? await _userManager.FindByIdAsync(userId) : null;
+                if (user == null) return Unauthorized();
+
+                var roles = await _userManager.GetRolesAsync(user);
+                var isAdmin = roles.Contains("Admin");
 
                 if (!confirmDeletion)
                 {
@@ -413,6 +531,18 @@ namespace SingularSystem.Controllers
                     {
                         Success = false,
                         Message = $"Escola com ID {id} não encontrada"
+                    });
+                }
+
+                if (!isAdmin &&
+                    (TenantContext?.IsPrivatePlan == true ||
+                     !Helpers.CityMatches(user.City, school.City) ||
+                     !Helpers.StateMatches(user.State, school.State)))
+                {
+                    return StatusCode(StatusCodes.Status403Forbidden, new ApiResponse<object>
+                    {
+                        Success = false,
+                        Message = "Sem permissão para desativar escolas fora do seu município/estado."
                     });
                 }
 
@@ -439,8 +569,6 @@ namespace SingularSystem.Controllers
 
                 _appDbContext.Schools.Update(school);
                 await _appDbContext.SaveChangesAsync();
-
-                var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
 
                 await _appDbContext.Logs.AddAsync(new Log
                 {

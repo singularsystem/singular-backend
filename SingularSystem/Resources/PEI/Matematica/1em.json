@@ -1,0 +1,34 @@
+{
+  "subject": "Matemática",
+  "serie": "1º Ano - Ensino Médio",
+  "questions": [
+    {
+      "id": "EM13MAT101",
+      "tipo": "Funções e Variação",
+      "pergunta": "Interpreta criticamente situações econômicas, sociais e científicas envolvendo variação entre grandezas?",
+      "sugestaoNao": "Usar gráficos simples e tabelas do cotidiano (ex.: consumo de energia, tempo x distância) com leitura orientada.",
+      "sugestaoSimComMediacao": "Propor perguntas passo a passo para identificar valores máximos, mínimos e tendências."
+    },
+    {
+      "id": "EM13MAT302",
+      "tipo": "Funções Afim e Quadrática",
+      "pergunta": "Constrói e analisa modelos com funções polinomiais de 1º ou 2º grau para resolver problemas práticos?",
+      "sugestaoNao": "Utilizar calculadora e software visual (como GeoGebra) para relacionar tabela, lei da função e gráfico.",
+      "sugestaoSimComMediacao": "Destacar em cores coeficiente angular/intercepto e fornecer passos ordenados de substituição."
+    },
+    {
+      "id": "EM13MAT314",
+      "tipo": "Grandezas e Proporcionalidade",
+      "pergunta": "Resolve problemas envolvendo porcentagem, juros simples e razão/proporção em situações cotidianas?",
+      "sugestaoNao": "Trabalhar descontos, preços e receitas com calculadora, esquemas visuais e regra de três estruturada.",
+      "sugestaoSimComMediacao": "Estimular a conferência da razoabilidade do resultado antes de finalizar a resposta."
+    },
+    {
+      "id": "EM13MAT102",
+      "tipo": "Estatística",
+      "pergunta": "Analisa tabelas, gráficos e medidas de tendência central (média, mediana, moda) em pesquisas?",
+      "sugestaoNao": "Calcular média e moda com conjuntos pequenos de dados reais da turma usando apoio visual.",
+      "sugestaoSimComMediacao": "Guiar a escolha do gráfico mais adequado para cada tipo de dado."
+    }
+  ]
+}

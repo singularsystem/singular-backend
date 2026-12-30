@@ -616,16 +616,21 @@ namespace SingularSystem.Tests.Dashboard
             Assert.Equal(1, publicDash.StudentsByAge["12"]);
             Assert.Equal(1, adminDash.StudentsByAge!["8"]);
 
-            var expectedCitiesThisMonth = scenario.Schools
+            var expectedPublicCitiesThisMonth = scenario.Schools
+                .Where(s => s.City == "Piripiri" && s.CreatedAt >= firstDayOfThisMonth && s.CreatedAt <= today)
+                .Select(s => s.City).Distinct().Count();
+            var expectedAdminCitiesThisMonth = scenario.Schools
                 .Where(s => s.CreatedAt >= firstDayOfThisMonth && s.CreatedAt <= today)
                 .Select(s => s.City).Distinct().Count();
-            Assert.Equal(expectedCitiesThisMonth, publicStats.TotalCitiesThisMonth);
-            Assert.Equal(expectedCitiesThisMonth, adminStats.TotalCitiesThisMonth);
+            Assert.Equal(expectedPublicCitiesThisMonth, publicStats.TotalCitiesThisMonth);
+            Assert.Equal(expectedAdminCitiesThisMonth, adminStats.TotalCitiesThisMonth);
 
-            var lastMonthCount = scenario.Students.Count(s => s.CreatedAt >= firstDayOfLastMonth && s.CreatedAt <= lastDayOfLastMonth);
-            var expectedVar = lastMonthCount > 0 ? ((double)(scenario.Students.Count - lastMonthCount) / lastMonthCount) * 100 : 100;
-            Assert.Equal(expectedVar, publicStats.TotalStudentsComparedToLastMonth);
-            Assert.Equal(expectedVar, adminStats.TotalStudentsComparedToLastMonth);
+            var publicLastMonthCount = piripiriStudents.Count(s => s.CreatedAt >= firstDayOfLastMonth && s.CreatedAt <= lastDayOfLastMonth);
+            var expectedPublicVar = publicLastMonthCount > 0 ? ((double)(piripiriStudents.Count - publicLastMonthCount) / publicLastMonthCount) * 100 : 100;
+            var adminLastMonthCount = scenario.Students.Count(s => s.CreatedAt >= firstDayOfLastMonth && s.CreatedAt <= lastDayOfLastMonth);
+            var expectedAdminVar = adminLastMonthCount > 0 ? ((double)(scenario.Students.Count - adminLastMonthCount) / adminLastMonthCount) * 100 : 100;
+            Assert.Equal(expectedPublicVar, publicStats.TotalStudentsComparedToLastMonth);
+            Assert.Equal(expectedAdminVar, adminStats.TotalStudentsComparedToLastMonth);
         }
     }
 }

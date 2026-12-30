@@ -177,11 +177,11 @@
     ]
   },
   "statistics": {
-    "totalStudents": 3,
+    "totalStudents": 2,
     "totalStudentsComparedToLastMonth": "__CLOCK_MASKED__",
     "totalReports": 1,
     "totalReportsComparedToLastMonth": "__CLOCK_MASKED__",
-    "totalCities": 2,
+    "totalCities": 1,
     "totalCitiesThisMonth": "__CLOCK_MASKED__",
     "reportCompletionPercentage": 1,
     "reportCompletionPercentageComparedToLastMonth": "__CLOCK_MASKED__",
@@ -225,11 +225,9 @@
       "dezembro": "__CLOCK_MASKED__"
     },
     "numberOfTotalRegistrationsPerCities": {
-      "Teresina - PI": 1,
       "Piripiri - PI": 2
     },
     "numberOfAEERegistrationsPerCities": {
-      "Teresina - PI": 0,
       "Piripiri - PI": 1
     }
   }

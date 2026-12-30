@@ -39,6 +39,7 @@ namespace SingularSystem.Jobs
         private readonly CheckoutOptions _options;
         private readonly ILogger<SendTransactionalEmailJob> _logger;
         private readonly TimeProvider _timeProvider;
+        private readonly CheckoutPayloadProtector? _payloadProtector;
 
         public SendTransactionalEmailJob(
             IEmailService emailService,
@@ -47,7 +48,8 @@ namespace SingularSystem.Jobs
             AppDbContext db,
             IOptions<CheckoutOptions> options,
             ILogger<SendTransactionalEmailJob> logger,
-            TimeProvider? timeProvider = null)
+            TimeProvider? timeProvider = null,
+            CheckoutPayloadProtector? payloadProtector = null)
         {
             _emailService = emailService ?? throw new ArgumentNullException(nameof(emailService));
             _templateService = templateService ?? throw new ArgumentNullException(nameof(templateService));
@@ -56,6 +58,7 @@ namespace SingularSystem.Jobs
             _options = options?.Value ?? new CheckoutOptions();
             _logger = logger ?? throw new ArgumentNullException(nameof(logger));
             _timeProvider = timeProvider ?? TimeProvider.System;
+            _payloadProtector = payloadProtector;
         }
 
         /// <summary>
@@ -163,7 +166,31 @@ namespace SingularSystem.Jobs
                 return;
             }
 
-            var rendered = _templateService.Render(request);
+            var effectiveRequest = request;
+            if (!string.IsNullOrEmpty(request.FirstAccessToken) &&
+                request.FirstAccessToken.StartsWith(CheckoutPayloadProtector.ProtectedTokenPrefix, StringComparison.Ordinal))
+            {
+                if (_payloadProtector is null)
+                {
+                    await _auditTrail.RecordDiagnosticAsync(
+                        category: CheckoutAuditTrailService.CategoryEmailTerminalFailure,
+                        externalOrderId: request.ExternalOrderId,
+                        auditEventId: request.AuditEventId,
+                        action: dedupAction,
+                        status: "terminal_failure_missing_protector",
+                        message: "Falha ao descriptografar token protegido: protetor indisponível.",
+                        logLevel: "Error",
+                        cancellationToken: cancellationToken);
+                    return;
+                }
+
+                effectiveRequest = request with
+                {
+                    FirstAccessToken = _payloadProtector.UnprotectToken(request.FirstAccessToken)
+                };
+            }
+
+            var rendered = _templateService.Render(effectiveRequest);
 
             // 3. Política Polly de retry exponencial (Req 9.1 / 6.5 / 14.5)
             // - E-mails padrão (Welcome/Upgrade/Reactivation/Resend): 5 retries: 30s, 60s, 120s, 240s, 480s (configurável via Checkout:EmailRetry)

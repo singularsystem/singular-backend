@@ -70,6 +70,11 @@ namespace SingularSystem.Controllers
                 return query;
             }
 
+            if (!isAdmin)
+            {
+                query = query.Where(s => s.Student != null && (s.Student.TenantId == null || s.Student.TenantId == ""));
+            }
+
             if (!string.IsNullOrWhiteSpace(searchTerm))
             {
                 var term = searchTerm.Trim().ToLower();
@@ -146,6 +151,11 @@ namespace SingularSystem.Controllers
             {
                 query = query.Where(s => s.TenantId == _tenantContext.TenantId);
                 return query;
+            }
+
+            if (!isAdmin)
+            {
+                query = query.Where(s => s.TenantId == null || s.TenantId == "");
             }
 
             if (!string.IsNullOrWhiteSpace(searchTerm))
@@ -505,6 +515,7 @@ namespace SingularSystem.Controllers
 
                 var students = await query
                     .OrderBy(s => s.FullName)
+                    .Take(500)
                     .ToListAsync();
 
                 var studentIds = students.Select(s => s.ID).ToList();
@@ -620,7 +631,7 @@ namespace SingularSystem.Controllers
 
                 var roles = await _userManager.GetRolesAsync(user);
 
-                if (document.Student != null && !HasStudentAccess(user, document.Student, roles))
+                if (!roles.Contains("Admin") && (document.Student == null || !HasStudentAccess(user, document.Student, roles)))
                 {
                     return Forbid();
                 }

@@ -94,6 +94,8 @@ namespace SingularSystem.Controllers
 
             if (!_tenantContext.IsPrivatePlan && !isAdmin)
             {
+                query = query.Where(s => s.TenantId == null || s.TenantId == "");
+
                 if (roles.Contains("Coordinator"))
                 {
                     query = query.Where(s => (s.City == currentUser.City && s.State == currentUser.State) ||
@@ -123,18 +125,18 @@ namespace SingularSystem.Controllers
             return query;
         }
 
-        [Authorize]
+        [Authorize(Roles = "Admin,Secretary,Principal,Coordinator,SchoolAdmin,AutonomousProfessional")]
         [HttpPost]
         public async Task<IActionResult> CreateStudent([FromBody] StudentRequest model)
         {
             try
             {
-                _logger.LogInformation("Recebida solicitação para criar estudante: {@Model}", model);
+                _logger.LogInformation("Recebida solicitação para criar estudante. TenantId={TenantId}, CorrelationId={TraceId}", _tenantContext.TenantId ?? "public", HttpContext?.TraceIdentifier);
 
                 if (!ModelState.IsValid)
                 {
                     var errors = ModelState.Values.SelectMany(v => v.Errors).Select(e => e.ErrorMessage).ToList();
-                    _logger.LogWarning("Falha na validação do modelo ao criar estudante: {Errors}. Model: {@Model}", string.Join(", ", errors), model);
+                    _logger.LogWarning("Falha na validação do modelo ao criar estudante. ErrorCount={ErrorCount}, CorrelationId={TraceId}", errors.Count, HttpContext?.TraceIdentifier);
                     return BadRequest(new ApiResponse<object>()
                     {
                         Success = false,
@@ -142,11 +144,18 @@ namespace SingularSystem.Controllers
                     });
                 }
 
+                await using var studentQuotaTx = _tenantContext.IsPrivatePlan && _appDbContext.Database.IsRelational()
+                    ? await _appDbContext.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable)
+                    : null;
                 if (_tenantContext.IsPrivatePlan)
                 {
                     var quota = await _planService.CheckStudentQuotaAsync(_tenantContext.TenantId!);
                     if (!quota.Allowed)
                     {
+                        if (studentQuotaTx != null)
+                        {
+                            await studentQuotaTx.RollbackAsync();
+                        }
                         return StatusCode(StatusCodes.Status402PaymentRequired, new ApiResponse<object>
                         {
                             Success = false,
@@ -174,12 +183,36 @@ namespace SingularSystem.Controllers
                     }
                 }
 
+                if (!_tenantContext.IsPrivatePlan)
+                {
+                    var currentUser = await _userManager.FindByIdAsync(CurrentUserId);
+                    if (currentUser == null) return Unauthorized();
+                    var currentRoles = await _userManager.GetRolesAsync(currentUser);
+                    var isAdmin = currentRoles.Contains("Admin");
+
+                    if (!isAdmin &&
+                        (!Helpers.CityMatches(currentUser.City, model.SchoolCity) ||
+                         !Helpers.StateMatches(currentUser.State, model.SchoolState)))
+                    {
+                        return StatusCode(StatusCodes.Status403Forbidden, new ApiResponse<object>
+                        {
+                            Success = false,
+                            Message = "Sem permissão para cadastrar aluno fora do seu município/estado."
+                        });
+                    }
+                }
+
                 var student = StudentMapper.ToEntity(model, school);
                 if (_tenantContext.IsPrivatePlan)
                     student.TenantId = _tenantContext.TenantId;
 
                 await _appDbContext.Students.AddAsync(student);
                 await _appDbContext.SaveChangesAsync();
+
+                if (studentQuotaTx != null)
+                {
+                    await studentQuotaTx.CommitAsync();
+                }
 
                 await _appDbContext.Logs.AddAsync(new Log
                 {
@@ -211,7 +244,9 @@ namespace SingularSystem.Controllers
                     var filteredUsers = usersInRole
                         .Where(u => _tenantContext.IsPrivatePlan
                             ? u.TenantId == _tenantContext.TenantId
-                            : (u.City == student.City && u.State == student.State))
+                            : (string.IsNullOrEmpty(u.TenantId) &&
+                               Helpers.CityMatches(u.City, student.City) &&
+                               Helpers.StateMatches(u.State, student.State)))
                         .ToList();
 
                     recipients.AddRange(filteredUsers);
@@ -247,32 +282,31 @@ namespace SingularSystem.Controllers
             {
                 _logger.LogError(ex, "Erro ao criar estudante");
                 
-                string message = "Ocorreu um erro ao criar estudante";
+                string message = "Ocorreu um erro ao criar estudante.";
                 if (ex is ArgumentException)
                 {
-                    message = ex.Message;
+                    message = "Dados inválidos para criar estudante.";
                 }
                 else if (ex is UnauthorizedAccessException)
                 {
-                    message = ex.Message;
+                    message = "Sem permissão para criar estudante.";
                 }
                 else if (ex is DbUpdateException dbEx)
                 {
-                    // Tenta pegar a mensagem da exceção interna (geralmente onde está o erro do banco)
-                    message = dbEx.InnerException?.Message ?? dbEx.Message;
-                    
-                    if (message.Contains("IX_Students_CPF") || message.Contains("unique index 'CPF'"))
+                    var dbDetail = dbEx.InnerException?.Message ?? dbEx.Message;
+                    if (dbDetail.Contains("IX_Students_CPF") || dbDetail.Contains("unique index 'CPF'"))
                         message = "Já existe um estudante cadastrado com este CPF.";
-                    else if (message.Contains("IX_Students_SUSCard") || message.Contains("unique index 'SUSCard'"))
+                    else if (dbDetail.Contains("IX_Students_SUSCard") || dbDetail.Contains("unique index 'SUSCard'"))
                         message = "Já existe um estudante cadastrado com este Cartão SUS.";
-                    else if (message.Contains("IX_Students_RG") || message.Contains("unique index 'RG'"))
+                    else if (dbDetail.Contains("IX_Students_RG") || dbDetail.Contains("unique index 'RG'"))
                         message = "Já existe um estudante cadastrado com este RG.";
                 }
 
                 return BadRequest(new ApiResponse<object>()
                 {
                     Success = false,
-                    Message = message
+                    Message = message,
+                    Data = new { TraceId = HttpContext?.TraceIdentifier }
                 });
             }
         }
@@ -327,11 +361,12 @@ namespace SingularSystem.Controllers
             }
             catch (Exception ex)
             {
-                _logger.LogError($"{ex.Message}");
+                SingularSystem.Security.LogSanitizer.LogSanitizedException(_logger, "StudentsController.GetStudents", ex);
                 return BadRequest(new ApiResponse<object>
                 {
                     Success = false,
-                    Message = $"Ocorreu um erro ao retornar estudantes. {ex.Message}"
+                    Message = "Ocorreu um erro ao retornar estudantes.",
+                    Data = new { TraceId = HttpContext?.TraceIdentifier }
                 });
             }
         }
@@ -378,17 +413,19 @@ namespace SingularSystem.Controllers
             }
             catch (Exception ex)
             {
-                _logger.LogError($"{ex.Message}");
+                SingularSystem.Security.LogSanitizer.LogSanitizedException(_logger, "StudentsController.GetStudents", ex);
                 return BadRequest(new ApiResponse<object>
                 {
                     Success = false,
-                    Message = $"Ocorreu um erro ao retornar estudantes. {ex.Message}"
+                    Message = "Ocorreu um erro ao retornar estudantes.",
+                    Data = new { TraceId = HttpContext?.TraceIdentifier }
                 });
             }
         }
 
         [Authorize]
         [HttpGet("{id}")]
+        [SingularSystem.Filters.ClinicalAccessAudited("Student")]
         public async Task<IActionResult> GetStudent(Guid id)
         {
             try
@@ -435,17 +472,19 @@ namespace SingularSystem.Controllers
             }
             catch (Exception ex)
             {
-                _logger.LogError($"{ex.Message}");
+                SingularSystem.Security.LogSanitizer.LogSanitizedException(_logger, "StudentsController.GetStudent", ex);
                 return BadRequest(new ApiResponse<object>
                 {
                     Success = false,
-                    Message = $"Ocorreu um erro ao retornar estudante. {ex.Message}"
+                    Message = "Ocorreu um erro ao retornar estudante.",
+                    Data = new { TraceId = HttpContext?.TraceIdentifier }
                 });
             }
         }
 
         [Authorize]
         [HttpGet("{id}/documents")]
+        [SingularSystem.Filters.ClinicalAccessAudited("StudentDocuments")]
         public async Task<IActionResult> GetStudentDocuments(Guid id)
         {
             try
@@ -531,16 +570,17 @@ namespace SingularSystem.Controllers
             }
             catch (Exception ex)
             {
-                _logger.LogError($"{ex.Message}");
+                SingularSystem.Security.LogSanitizer.LogSanitizedException(_logger, "StudentsController.GetStudent", ex);
                 return BadRequest(new ApiResponse<object>
                 {
                     Success = false,
-                    Message = $"Ocorreu um erro ao retornar estudante. {ex.Message}"
+                    Message = "Ocorreu um erro ao retornar estudante.",
+                    Data = new { TraceId = HttpContext?.TraceIdentifier }
                 });
             }
         }
 
-        [Authorize]
+        [Authorize(Roles = "Admin,Secretary,Principal,Coordinator,SchoolAdmin,AutonomousProfessional")]
         [HttpPut]
         public async Task<IActionResult> UpdateStudent([FromBody] StudentUpdateRequest model)
         {
@@ -590,6 +630,17 @@ namespace SingularSystem.Controllers
                         {
                             Success = false,
                             Message = $"Escola \"{model.SchoolName}\" na cidade \"{model.SchoolCity}\" não foi encontrada."
+                        });
+                    }
+
+                    if (!_tenantContext.IsPrivatePlan && !roles.Contains("Admin") &&
+                        (!Helpers.CityMatches(user.City, school.City) ||
+                         !Helpers.StateMatches(user.State, school.State)))
+                    {
+                        return StatusCode(StatusCodes.Status403Forbidden, new ApiResponse<object>
+                        {
+                            Success = false,
+                            Message = "Sem permissão para transferir aluno para fora do seu município/estado."
                         });
                     }
                 }
@@ -649,20 +700,19 @@ namespace SingularSystem.Controllers
             {
                 _logger.LogError(ex, "Erro ao atualizar dados de estudante");
                 
-                string message = "Ocorreu um erro ao atualizar o estudante";
+                string message = "Ocorreu um erro ao atualizar o estudante.";
                 if (ex is ArgumentException)
                 {
-                    message = ex.Message;
+                    message = "Dados inválidos para atualizar estudante.";
                 }
                 else if (ex is DbUpdateException dbEx)
                 {
-                    message = dbEx.InnerException?.Message ?? dbEx.Message;
-                    
-                    if (message.Contains("IX_Students_CPF") || message.Contains("unique index 'CPF'"))
+                    var dbDetail = dbEx.InnerException?.Message ?? dbEx.Message;
+                    if (dbDetail.Contains("IX_Students_CPF") || dbDetail.Contains("unique index 'CPF'"))
                         message = "Já existe um estudante cadastrado com este CPF.";
-                    else if (message.Contains("IX_Students_SUSCard") || message.Contains("unique index 'SUSCard'"))
+                    else if (dbDetail.Contains("IX_Students_SUSCard") || dbDetail.Contains("unique index 'SUSCard'"))
                         message = "Já existe um estudante cadastrado com este Cartão SUS.";
-                    else if (message.Contains("IX_Students_RG") || message.Contains("unique index 'RG'"))
+                    else if (dbDetail.Contains("IX_Students_RG") || dbDetail.Contains("unique index 'RG'"))
                         message = "Já existe um estudante cadastrado com este RG.";
                 }
 
@@ -674,8 +724,7 @@ namespace SingularSystem.Controllers
             }
         }
 
-        //[Authorize(Roles = "Admin,Secretary,Principal,Coordinator")]
-        [Authorize]
+        [Authorize(Roles = "Admin,Secretary,Principal,Coordinator,SchoolAdmin,AutonomousProfessional")]
         [HttpDelete("{id}")]
         public async Task<IActionResult> DeactivateStudent(Guid id)
         {
@@ -865,6 +914,7 @@ namespace SingularSystem.Controllers
 
         [HttpPost("import/xls")]
         [Consumes("multipart/form-data")]
+        [RequestSizeLimit(10 * 1024 * 1024)]
         [Authorize(Policy = "AdminOrSecretary")]
         public async Task<IActionResult> ImportStudentsFromSpreadsheet(IFormFile file)
         {
@@ -904,6 +954,15 @@ namespace SingularSystem.Controllers
                     });
                 }
 
+                if (sheet.LastRowNum > 2000)
+                {
+                    return BadRequest(new ApiResponse<object>
+                    {
+                        Success = false,
+                        Message = "A planilha excede o limite máximo permitido de 2000 linhas por importação."
+                    });
+                }
+
                 if (_tenantContext.IsPrivatePlan)
                 {
                     var candidateRows = 0;
@@ -926,6 +985,11 @@ namespace SingularSystem.Controllers
                         });
                     }
                 }
+
+                var currentUser = await _userManager.FindByIdAsync(CurrentUserId);
+                if (currentUser == null) return Unauthorized();
+                var callerRoles = await _userManager.GetRolesAsync(currentUser);
+                var isAdminCaller = callerRoles.Contains("Admin");
 
                 var createdCount = 0;
                 var logs = new List<Log>();
@@ -965,6 +1029,14 @@ namespace SingularSystem.Controllers
                         continue;
                     }
 
+                    if (!_tenantContext.IsPrivatePlan && !isAdminCaller &&
+                        (!Helpers.CityMatches(currentUser.City, school.City) ||
+                         !Helpers.StateMatches(currentUser.State, school.State)))
+                    {
+                        failedStudents.Add(BuildFailureItem(rowIndex + 1, rowData, "Sem permissão para importar aluno fora do seu município/estado."));
+                        continue;
+                    }
+
                     TryParseSpreadsheetDate(rowData.DateOfBirth, out var dateOfBirth);
 
                     var studentRequest = new StudentRequest
@@ -989,7 +1061,9 @@ namespace SingularSystem.Controllers
 
                     if (!string.IsNullOrWhiteSpace(studentRequest.CPF))
                     {
-                        var cpfExists = await _appDbContext.Students.AnyAsync(s => s.CPF == studentRequest.CPF);
+                        var cpfExists = _tenantContext.IsPrivatePlan
+                            ? await _appDbContext.Students.AnyAsync(s => s.TenantId == _tenantContext.TenantId && s.CPF == studentRequest.CPF)
+                            : await _appDbContext.Students.AnyAsync(s => (s.TenantId == null || s.TenantId == "") && s.CPF == studentRequest.CPF);
                         if (cpfExists)
                         {
                             failedStudents.Add(BuildFailureItem(rowIndex + 1, rowData, $"Já existe um estudante cadastrado com este CPF ({studentRequest.CPF})."));
@@ -1009,8 +1083,15 @@ namespace SingularSystem.Controllers
                     }
                     catch (DbUpdateException dbEx)
                     {
-                        var message = dbEx.InnerException?.Message ?? dbEx.Message;
-                        failedStudents.Add(BuildFailureItem(rowIndex + 1, rowData, $"Erro ao salvar no banco de dados: {message}"));
+                        var dbDetail = dbEx.InnerException?.Message ?? dbEx.Message;
+                        var safeMsg = dbDetail.Contains("IX_Students_CPF") || dbDetail.Contains("unique index 'CPF'")
+                            ? "Já existe um estudante cadastrado com este CPF."
+                            : dbDetail.Contains("IX_Students_SUSCard") || dbDetail.Contains("unique index 'SUSCard'")
+                                ? "Já existe um estudante cadastrado com este Cartão SUS."
+                                : dbDetail.Contains("IX_Students_RG") || dbDetail.Contains("unique index 'RG'")
+                                    ? "Já existe um estudante cadastrado com este RG."
+                                    : "Erro de integridade ao salvar no banco de dados.";
+                        failedStudents.Add(BuildFailureItem(rowIndex + 1, rowData, safeMsg));
                         continue;
                     }
 
@@ -1070,7 +1151,8 @@ namespace SingularSystem.Controllers
                 return BadRequest(new ApiResponse<object>
                 {
                     Success = false,
-                    Message = $"Ocorreu um erro na importação da planilha. {ex.Message}"
+                    Message = "Ocorreu um erro na importação da planilha.",
+                    Data = new { TraceId = HttpContext?.TraceIdentifier }
                 });
             }
         }

@@ -15,6 +15,7 @@ namespace SingularSystem.Controllers
 {
     [Authorize]
     [NoSecretary]
+    [PlanFeatureAuthorize("Empresa", "Publico")]
     [Route("api/v1/psychologist-reports")]
     [ApiController]
     public class PsychologistReportsController : BaseController
@@ -35,6 +36,7 @@ namespace SingularSystem.Controllers
         }
 
         #region GET
+        [Authorize(Policy = "ClinicalReadAccess")]
         [HttpGet]
         public async Task<IActionResult> GetPsychologistReports([FromQuery] int page = 1, [FromQuery] int pageSize = 10, [FromQuery] string searchTerm = "")
         {
@@ -58,7 +60,7 @@ namespace SingularSystem.Controllers
                                          .Include(p => p.PsychologistQuestionnaire)
                                          .Include(s => s.SnapIVQuestionnaire)
                                          .AsNoTracking()
-                                         .WhereStudentInTenant(TenantContext);
+                                         .WhereStudentInTenant(TenantContext, isAdmin);
 
                 if (!string.IsNullOrWhiteSpace(searchTerm))
                 {
@@ -133,6 +135,7 @@ namespace SingularSystem.Controllers
             }
         }
 
+        [Authorize(Policy = "ClinicalReadAccess")]
         [HttpGet("{id}")]
         public async Task<IActionResult> GetPsychologistReport(Guid id)
         {
@@ -168,7 +171,7 @@ namespace SingularSystem.Controllers
 
                 var roles = await _userManager.GetRolesAsync(user);
 
-                if (report.Student != null && !HasStudentAccess(user, report.Student, roles))
+                if (!roles.Contains("Admin") && (report.Student == null || !HasStudentAccess(user, report.Student, roles)))
                 {
                     return StatusCode(403, new ApiResponse<object>
                     {

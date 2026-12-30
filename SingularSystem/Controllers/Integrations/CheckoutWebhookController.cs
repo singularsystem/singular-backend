@@ -6,7 +6,9 @@ using System.Threading.Tasks;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using SingularSystem.Configuration;
@@ -29,6 +31,7 @@ namespace SingularSystem.Controllers.Integrations
     [Route("api/v1/integrations/checkout")]
     [ApiController]
     [AllowAnonymous]
+    [EnableRateLimiting("checkout-webhook")]
     public sealed class CheckoutWebhookController : ControllerBase
     {
         /// <summary>
@@ -44,6 +47,7 @@ namespace SingularSystem.Controllers.Integrations
         private readonly ICheckoutJobScheduler _jobScheduler;
         private readonly ILogger<CheckoutWebhookController> _logger;
         private readonly IOptionsMonitor<CheckoutOptions>? _optionsMonitor;
+        private readonly IHostEnvironment? _environment;
 
         public CheckoutWebhookController(
             ICheckoutGatewayAdapterSelector adapterSelector,
@@ -51,7 +55,8 @@ namespace SingularSystem.Controllers.Integrations
             ICheckoutAuditTrailService auditTrail,
             ICheckoutJobScheduler jobScheduler,
             ILogger<CheckoutWebhookController> logger,
-            IOptionsMonitor<CheckoutOptions>? optionsMonitor = null)
+            IOptionsMonitor<CheckoutOptions>? optionsMonitor = null,
+            IHostEnvironment? environment = null)
         {
             _adapterSelector = adapterSelector ?? throw new ArgumentNullException(nameof(adapterSelector));
             _db = db ?? throw new ArgumentNullException(nameof(db));
@@ -59,6 +64,7 @@ namespace SingularSystem.Controllers.Integrations
             _jobScheduler = jobScheduler ?? throw new ArgumentNullException(nameof(jobScheduler));
             _logger = logger ?? throw new ArgumentNullException(nameof(logger));
             _optionsMonitor = optionsMonitor;
+            _environment = environment;
         }
 
         [HttpPost("webhook")]
@@ -68,7 +74,8 @@ namespace SingularSystem.Controllers.Integrations
             var options = _optionsMonitor?.CurrentValue ?? new CheckoutOptions();
             var enabled = options.Kiwify?.Enabled ?? true;
             var adapter = _adapterSelector.ResolveForRoute(KiwifyGatewayAdapter.CanonicalGatewayName);
-            return ProcessWebhookAsync(adapter, enabled, requireHttps: false, useGenericUnauthorizedBody: false, cancellationToken);
+            var requireHttps = _environment?.IsProduction() == true;
+            return ProcessWebhookAsync(adapter, enabled, requireHttps, useGenericUnauthorizedBody: false, cancellationToken);
         }
 
         [HttpPost("webhook/greenn")]
@@ -179,7 +186,7 @@ namespace SingularSystem.Controllers.Integrations
                         eventType: "unauthorized",
                         sourceIp: sourceIp,
                         result: CheckoutAuditEvent.ResultRejeitado,
-                        rawPayload: rawBody,
+                        rawPayload: Array.Empty<byte>(),
                         failureReason: "Assinatura HMAC ausente, malformada ou inválida.",
                         cancellationToken: cancellationToken);
 
@@ -364,21 +371,7 @@ namespace SingularSystem.Controllers.Integrations
             });
         }
 
-        private static bool IsHttpsRequest(HttpRequest request)
-        {
-            if (request.IsHttps)
-            {
-                return true;
-            }
-
-            if (request.Headers.TryGetValue("X-Forwarded-Proto", out var protoValues) && protoValues.Count > 0)
-            {
-                var proto = protoValues.ToString().Split(',')[0].Trim();
-                return string.Equals(proto, "https", StringComparison.OrdinalIgnoreCase);
-            }
-
-            return false;
-        }
+        private static bool IsHttpsRequest(HttpRequest request) => request.IsHttps;
 
         private static async Task<(bool Oversized, byte[] RawBody)> ReadRawBodyWithLimitAsync(
             HttpRequest request,

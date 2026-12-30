@@ -48,7 +48,7 @@ namespace SingularSystem.Services
         {
             ArgumentNullException.ThrowIfNull(checkoutEvent);
 
-            var (subscription, ownerUser) = await LocateSubscriptionAsync(checkoutEvent, cancellationToken);
+            var (subscription, ownerUser) = await LocateSubscriptionAsync(checkoutEvent, allowEmailFallback: false, cancellationToken);
             if (subscription is null)
             {
                 // Req 6.3: estorno/cancelamento sem assinatura correspondente → auditoria, zero efeito, 200 ao gateway.
@@ -101,7 +101,7 @@ namespace SingularSystem.Services
         {
             ArgumentNullException.ThrowIfNull(checkoutEvent);
 
-            var (subscription, ownerUser) = await LocateSubscriptionAsync(checkoutEvent, cancellationToken);
+            var (subscription, ownerUser) = await LocateSubscriptionAsync(checkoutEvent, allowEmailFallback: true, cancellationToken);
             if (subscription is null)
             {
                 _logger.LogInformation(
@@ -162,7 +162,7 @@ namespace SingularSystem.Services
         {
             ArgumentNullException.ThrowIfNull(checkoutEvent);
 
-            var (subscription, ownerUser) = await LocateSubscriptionAsync(checkoutEvent, cancellationToken);
+            var (subscription, ownerUser) = await LocateSubscriptionAsync(checkoutEvent, allowEmailFallback: true, cancellationToken);
             if (subscription is null)
             {
                 return new SubscriptionTransitionResult(false, null, null, null, null, null, StateChanged: false);
@@ -205,6 +205,7 @@ namespace SingularSystem.Services
 
         private async Task<(PlanSubscription? Subscription, ApplicationUser? Owner)> LocateSubscriptionAsync(
             CheckoutEvent checkoutEvent,
+            bool allowEmailFallback,
             CancellationToken cancellationToken)
         {
             PlanSubscription? subscription = null;
@@ -259,13 +260,15 @@ namespace SingularSystem.Services
                 return (subscription, owner);
             }
 
-            if (!string.IsNullOrWhiteSpace(checkoutEvent.BuyerEmail))
+            if (allowEmailFallback && !string.IsNullOrWhiteSpace(checkoutEvent.BuyerEmail))
             {
                 var normalizedEmail = _userManager.NormalizeEmail(checkoutEvent.BuyerEmail.Trim());
                 owner = await _db.Users
                     .FirstOrDefaultAsync(u => u.NormalizedEmail == normalizedEmail, cancellationToken);
 
-                if (owner is not null)
+                if (owner is not null &&
+                    (string.IsNullOrWhiteSpace(owner.TenantId) ||
+                     string.Equals(owner.TenantId, owner.Id, StringComparison.Ordinal)))
                 {
                     var tenantId = string.IsNullOrWhiteSpace(owner.TenantId) ? owner.Id : owner.TenantId;
                     subscription = await _db.PlanSubscriptions

@@ -85,6 +85,8 @@ namespace SingularSystem.Tests
             {
                 ["ConnectionStrings:DefaultConnection"] = "Host=localhost;Database=singular_test;Username=postgres;Password=pass",
                 ["JWTSecret"] = "a_very_secret_key_32_bytes_long_minimum!",
+                ["JwtIssuer"] = "SingularSystem",
+                ["JwtAudience"] = "SingularSystem",
                 ["S3BucketAccessKey"] = "AKIAEXAMPLEKEY123",
                 ["S3BucketSecretKey"] = "SECRETKEYEXAMPLE1234567890",
                 ["S3BucketName"] = "test-bucket",
@@ -113,7 +115,7 @@ namespace SingularSystem.Tests
             Assert.True(validation.IsValid, "Configuration must be valid.");
 
             // Verify healthcheck endpoint boot and response
-            var builder = WebApplication.CreateBuilder();
+            var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = Environments.Development });
             builder.Configuration.AddInMemoryCollection(validSettings);
             builder.Services.AddHealthChecks();
             builder.Services.AddRouting();

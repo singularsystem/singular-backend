@@ -1,8 +1,12 @@
 ﻿using SingularSystem.Authorization;
+using SingularSystem.Domain.Access;
 using SingularSystem.Domain.Plans;
 using SingularSystem.Domain.Tenancy;
 using SingularSystem.DTOs.Users;
 using SingularSystem.Extensions;
+using SingularSystem.Integrations.Checkout;
+using SingularSystem.Interfaces;
+using SingularSystem.Jobs;
 using SingularSystem.Mappers;
 using SingularSystem.Models;
 using SingularSystem.Models.Entities;
@@ -42,7 +46,11 @@ namespace SingularSystem.Controllers
         private readonly ITenantContext _tenantContext;
         private readonly ITenantUserService _tenantUserService;
         private readonly ITenantProfessionalConfigService _professionalConfigService;
-        private const string DefaultNewUserPassword = "user123!";
+        private readonly IUserManagementPolicy _userManagementPolicy;
+        private readonly IEmailService? _emailService;
+        private readonly ICheckoutEmailService? _checkoutEmailService;
+        private readonly SingularSystem.Domain.Audit.ISecurityAuditLogger? _securityAuditLogger;
+        private readonly SingularSystem.Domain.Security.IMfaService? _mfaService;
 
         private sealed class UserImportSpreadsheetRow
         {
@@ -74,7 +82,24 @@ namespace SingularSystem.Controllers
             public UserImportSpreadsheetRow RowData { get; set; } = new();
         }
 
-        public UsersController(UserManager<ApplicationUser> userManager, RoleManager<IdentityRole> roleManager, SignInManager<ApplicationUser> signInManager, ILogger<UsersController> logger, AppDbContext appDbContext, NotificationService notificationService, IConfiguration configuration, IAuthorizationService authorizationService, IPlanService planService, ITenantContext tenantContext, ITenantUserService tenantUserService, ITenantProfessionalConfigService professionalConfigService)
+        public UsersController(
+            UserManager<ApplicationUser> userManager,
+            RoleManager<IdentityRole> roleManager,
+            SignInManager<ApplicationUser> signInManager,
+            ILogger<UsersController> logger,
+            AppDbContext appDbContext,
+            NotificationService notificationService,
+            IConfiguration configuration,
+            IAuthorizationService authorizationService,
+            IPlanService planService,
+            ITenantContext tenantContext,
+            ITenantUserService tenantUserService,
+            ITenantProfessionalConfigService professionalConfigService,
+            IUserManagementPolicy? userManagementPolicy = null,
+            IEmailService? emailService = null,
+            ICheckoutEmailService? checkoutEmailService = null,
+            SingularSystem.Domain.Audit.ISecurityAuditLogger? securityAuditLogger = null,
+            SingularSystem.Domain.Security.IMfaService? mfaService = null)
         {
             _userManager = userManager;
             _roleManager = roleManager;
@@ -88,6 +113,80 @@ namespace SingularSystem.Controllers
             _tenantContext = tenantContext;
             _tenantUserService = tenantUserService;
             _professionalConfigService = professionalConfigService;
+            _userManagementPolicy = userManagementPolicy ?? new UserManagementPolicy();
+            _emailService = emailService;
+            _checkoutEmailService = checkoutEmailService;
+            _securityAuditLogger = securityAuditLogger;
+            _mfaService = mfaService;
+        }
+
+        private async Task RecordSecurityAuditAsync(
+            string eventType,
+            string outcome,
+            string? actorUserId = null,
+            string? actorRole = null,
+            string? targetEntityType = null,
+            string? targetEntityId = null,
+            int? statusCode = null,
+            string? detailsJson = null)
+        {
+            if (_securityAuditLogger is null) return;
+
+            await _securityAuditLogger.LogAsync(new SingularSystem.Domain.Audit.SecurityAuditEntry(
+                EventType: eventType,
+                Outcome: outcome,
+                ActorUserId: actorUserId ?? User?.FindFirstValue(ClaimTypes.NameIdentifier),
+                ActorRole: actorRole,
+                TenantId: _tenantContext?.TenantId,
+                TargetEntityType: targetEntityType,
+                TargetEntityId: targetEntityId,
+                HttpMethod: HttpContext?.Request?.Method,
+                Path: HttpContext?.Request?.Path.Value,
+                StatusCode: statusCode,
+                IpAddress: HttpContext?.Connection?.RemoteIpAddress?.ToString(),
+                UserAgent: HttpContext?.Request?.Headers.UserAgent.ToString(),
+                CorrelationId: HttpContext?.TraceIdentifier,
+                DetailsJson: detailsJson));
+        }
+
+        private async Task<bool> DispatchAccountSetupEmailAsync(ApplicationUser user, bool isFirstAccess)
+        {
+            if (_emailService is null || _checkoutEmailService is null || string.IsNullOrWhiteSpace(user.Email))
+            {
+                _logger.LogInformation(
+                    "UsersController: serviço de e-mail indisponível para envio de link de {Mode} (UserId={UserId}).",
+                    isFirstAccess ? "primeiro-acesso" : "redefinicao-senha",
+                    LogSanitizer.Sanitize(user.Id));
+                return false;
+            }
+
+            try
+            {
+                var token = await _userManager.GeneratePasswordResetTokenAsync(user);
+                var rendered = _checkoutEmailService.Render(new CheckoutEmailDispatchRequest(
+                    Gateway: "Manual",
+                    ExternalOrderId: $"{(isFirstAccess ? "first-access" : "pwreset")}-{user.Id}",
+                    EmailType: isFirstAccess ? CheckoutEmailType.Welcome : CheckoutEmailType.PasswordReset,
+                    RecipientEmail: user.Email,
+                    RecipientName: string.IsNullOrWhiteSpace(user.FullName) ? user.Email : user.FullName,
+                    PlanName: string.IsNullOrWhiteSpace(user.TenantId) ? "Rede Pública" : "Escola",
+                    ActivatedAtUtc: DateTime.UtcNow,
+                    QuotaDocuments: 0,
+                    MaxUsers: 0,
+                    FirstAccessToken: token));
+
+                await _emailService.SendEmailAsync(user.Email, rendered.Subject, rendered.HtmlBody, isHtml: true);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(
+                    "UsersController: falha ao enviar e-mail de {Mode} para UserId={UserId}: {Error}",
+                    isFirstAccess ? "primeiro-acesso" : "redefinicao-senha",
+                    LogSanitizer.Sanitize(user.Id),
+                    LogSanitizer.SanitizeException(ex));
+                return false;
+            }
         }
 
         [HttpGet("template/xls")]
@@ -104,7 +203,7 @@ namespace SingularSystem.Controllers
                 "Telefone",
                 "Sexo (Feminino/Masculino/Outro)",
                 "DataNascimento (dd/MM/yyyy)",
-                "Perfil (Admin,Secretary,SocialWork,Psychologist,Psychopedagogue,Teacher,Coordinator,Principal,MunicipalManager)",
+                "Perfil (Secretary,SocialWork,Psychologist,Psychopedagogue,Teacher,Coordinator,Principal,MunicipalManager)",
                 "Estado",
                 "Municipio",
                 "Endereco",
@@ -152,6 +251,7 @@ namespace SingularSystem.Controllers
 
         [HttpPost("import/xls")]
         [Consumes("multipart/form-data")]
+        [RequestSizeLimit(10 * 1024 * 1024)]
         [Authorize(Policy = "AdminOrMunicipalManager")]
         public async Task<IActionResult> ImportUsersFromSpreadsheet(IFormFile file)
         {
@@ -191,8 +291,27 @@ namespace SingularSystem.Controllers
                     });
                 }
 
+                if (sheet.LastRowNum > 2000)
+                {
+                    return BadRequest(new ApiResponse<object>
+                    {
+                        Success = false,
+                        Message = "A planilha excede o limite máximo permitido de 2000 linhas por importação."
+                    });
+                }
+
                 var createdCount = 0;
                 var actorUserId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+                var currentUser = !string.IsNullOrEmpty(actorUserId)
+                    ? await _userManager.FindByIdAsync(actorUserId)
+                    : null;
+                if (currentUser == null)
+                {
+                    return Unauthorized();
+                }
+
+                var callerRoles = await _userManager.GetRolesAsync(currentUser);
+                var isAdminCaller = callerRoles.Any(r => r.Equals("Admin", StringComparison.OrdinalIgnoreCase));
                 var logs = new List<Log>();
                 var successfulUsers = new List<UserImportSuccessItem>();
                 var failedUsers = new List<UserImportFailureItem>();
@@ -215,6 +334,28 @@ namespace SingularSystem.Controllers
                     }
 
                     var userRequest = BuildUserRequestFromSpreadsheetRow(rowData);
+
+                    if (!_userManagementPolicy.CanAssignRole(callerRoles, userRequest.Type))
+                    {
+                        failedUsers.Add(BuildFailureItem(
+                            rowIndex + 1,
+                            rowData,
+                            $"Sem permissão para atribuir o perfil '{userRequest.Type}'."
+                        ));
+                        continue;
+                    }
+
+                    if (!isAdminCaller &&
+                        (!Helpers.StateMatches(currentUser.State, userRequest.State) ||
+                         !Helpers.CityMatches(currentUser.City, userRequest.City)))
+                    {
+                        failedUsers.Add(BuildFailureItem(
+                            rowIndex + 1,
+                            rowData,
+                            "Sem permissão para cadastrar usuário fora do seu município/estado."
+                        ));
+                        continue;
+                    }
 
                     var roleExists = await _roleManager.RoleExistsAsync(userRequest.Type);
                     if (!roleExists)
@@ -296,7 +437,8 @@ namespace SingularSystem.Controllers
                     var userName = $"{firstName}{lastName}_{Guid.NewGuid().ToString()[..6]}";
                     var userEntity = ApplicationUserMapper.ToEntity(userRequest, userName);
                     userEntity.MustChangePassword = true;
-                    var createResult = await _userManager.CreateAsync(userEntity, DefaultNewUserPassword);
+                    userEntity.EmailConfirmed = true;
+                    var createResult = await _userManager.CreateAsync(userEntity);
 
                     if (!createResult.Succeeded)
                     {
@@ -313,6 +455,8 @@ namespace SingularSystem.Controllers
                         failedUsers.Add(BuildFailureItem(rowIndex + 1, rowData, translatedRoleErrors));
                         continue;
                     }
+
+                    await DispatchAccountSetupEmailAsync(userEntity, isFirstAccess: true);
 
                     createdCount++;
                     successfulUsers.Add(new UserImportSuccessItem
@@ -361,7 +505,7 @@ namespace SingularSystem.Controllers
                     {
                         createdCount,
                         failedCount = failedUsers.Count,
-                        defaultPassword = DefaultNewUserPassword,
+                        firstAccessEmailSent = true,
                         successfulUsers,
                         failedUsers
                     }
@@ -379,6 +523,7 @@ namespace SingularSystem.Controllers
         }
 
         [HttpGet("email-availability")]
+        [EnableRateLimiting("email-availability")]
         [Authorize(Policy = "AdminOrMunicipalManagerOrSchoolAdmin")]
         public async Task<IActionResult> CheckEmailAvailability([FromQuery] string email)
         {
@@ -422,8 +567,37 @@ namespace SingularSystem.Controllers
         {
             try
             {
-                model.Password = DefaultNewUserPassword;
-                model.ConfirmPassword = DefaultNewUserPassword;
+                var actorUserId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+                var currentUser = !string.IsNullOrEmpty(actorUserId)
+                    ? await _userManager.FindByIdAsync(actorUserId)
+                    : null;
+                if (currentUser == null)
+                {
+                    return Unauthorized();
+                }
+
+                var callerRoles = await _userManager.GetRolesAsync(currentUser);
+                var isAdminCaller = callerRoles.Any(r => r.Equals("Admin", StringComparison.OrdinalIgnoreCase));
+
+                if (!_userManagementPolicy.CanAssignRole(callerRoles, model.Type))
+                {
+                    return StatusCode(StatusCodes.Status403Forbidden, new ApiResponse<object>
+                    {
+                        Success = false,
+                        Message = $"Sem permissão para atribuir o perfil '{model.Type}'."
+                    });
+                }
+
+                if (!isAdminCaller &&
+                    (!Helpers.StateMatches(currentUser.State, model.State) ||
+                     !Helpers.CityMatches(currentUser.City, model.City)))
+                {
+                    return StatusCode(StatusCodes.Status403Forbidden, new ApiResponse<object>
+                    {
+                        Success = false,
+                        Message = "Sem permissão para cadastrar usuários fora do seu município/estado."
+                    });
+                }
 
                 var roleExists = await _roleManager.RoleExistsAsync(model.Type);
 
@@ -451,19 +625,21 @@ namespace SingularSystem.Controllers
 
                 ApplicationUser user = ApplicationUserMapper.ToEntity(model, userName);
                 user.MustChangePassword = true;
+                user.EmailConfirmed = true;
 
-                var result = await _userManager.CreateAsync(user, model.Password);
+                var result = await _userManager.CreateAsync(user);
 
                 if (result.Succeeded)
                 {
                     await _userManager.AddToRoleAsync(user, model.Type);
+                    var firstAccessEmailSent = await DispatchAccountSetupEmailAsync(user, isFirstAccess: true);
 
                     await _appDbContext.Logs.AddAsync(new Log
                     {
                         LogLevel = Models.Enums.LogLevel.Info.ToString(),
                         Message = $"Usuário criado com sucesso com ID {user.Id}",
                         Source = "UsersController",
-                        UserID = Guid.Parse(user.Id),
+                        UserID = Guid.Parse(actorUserId!),
                         EntityType = "ApplicationUser",
                         EntityID = Guid.Parse(user.Id),
                         Details = "",
@@ -481,7 +657,8 @@ namespace SingularSystem.Controllers
                     return StatusCode(201, new ApiResponse<object>()
                     {
                         Success = true,
-                        Message = "Usuário criado com sucesso"
+                        Message = "Usuário criado com sucesso",
+                        Data = new { firstAccessEmailSent }
                     });
                 }
                 else
@@ -521,11 +698,12 @@ namespace SingularSystem.Controllers
             }
             catch (Exception ex)
             {
-                _logger.LogError($"{ex.Message}");
+                LogSanitizer.LogSanitizedException(_logger, "UsersController.Register", ex);
                 return BadRequest(new ApiResponse<object>
                 {
                     Success = false,
-                    Message = $"Ocorreu um erro ao cadastrar novo usuário. {ex.Message}"
+                    Message = "Ocorreu um erro ao cadastrar novo usuário.",
+                    Data = new { TraceId = HttpContext?.TraceIdentifier }
                 });
             }
         }
@@ -558,11 +736,15 @@ namespace SingularSystem.Controllers
 
                 var callerTenantId = _tenantContext.TenantId ?? User.FindFirstValue(ClaimTypes.NameIdentifier);
 
+                await using var quotaTx = _tenantContext.IsPrivatePlan && _appDbContext.Database.IsRelational()
+                    ? await _appDbContext.Database.BeginTransactionAsync(IsolationLevel.Serializable)
+                    : null;
                 if (_tenantContext.IsPrivatePlan)
                 {
                     var typeEnabled = await _professionalConfigService.IsTypeEnabledAsync(callerTenantId, model.Type);
                     if (!typeEnabled)
                     {
+                        if (quotaTx != null) await quotaTx.RollbackAsync();
                         return BadRequest(new ApiResponse<object>
                         {
                             Success = false,
@@ -579,6 +761,7 @@ namespace SingularSystem.Controllers
                         var currentCount = await _tenantUserService.CountActiveAsync(callerTenantId);
                         if (currentCount >= subscription.MaxUsers)
                         {
+                            if (quotaTx != null) await quotaTx.RollbackAsync();
                             return StatusCode(StatusCodes.Status402PaymentRequired, new ApiResponse<object>
                             {
                                 Success = false,
@@ -612,12 +795,14 @@ namespace SingularSystem.Controllers
                     State = string.Empty,
                     TenantId = callerTenantId,
                     MustChangePassword = true,
+                    EmailConfirmed = true,
                     IsActive = true
                 };
 
-                var result = await _userManager.CreateAsync(user, DefaultNewUserPassword);
+                var result = await _userManager.CreateAsync(user);
                 if (!result.Succeeded)
                 {
+                    if (quotaTx != null) await quotaTx.RollbackAsync();
                     return BadRequest(new ApiResponse<object>
                     {
                         Success = false,
@@ -626,6 +811,9 @@ namespace SingularSystem.Controllers
                 }
 
                 await _userManager.AddToRoleAsync(user, model.Type);
+                if (quotaTx != null) await quotaTx.CommitAsync();
+
+                var firstAccessEmailSent = await DispatchAccountSetupEmailAsync(user, isFirstAccess: true);
 
                 await _appDbContext.Logs.AddAsync(new Log
                 {
@@ -643,7 +831,8 @@ namespace SingularSystem.Controllers
                 return StatusCode(StatusCodes.Status201Created, new ApiResponse<object>
                 {
                     Success = true,
-                    Message = "Usuário escolar criado com sucesso."
+                    Message = "Usuário escolar criado com sucesso.",
+                    Data = new { firstAccessEmailSent }
                 });
             }
             catch (Exception ex)
@@ -652,7 +841,8 @@ namespace SingularSystem.Controllers
                 return StatusCode(StatusCodes.Status500InternalServerError, new ApiResponse<object>
                 {
                     Success = false,
-                    Message = "Erro interno ao cadastrar usuário escolar: " + ex.Message
+                    Message = "Erro interno ao cadastrar usuário escolar.",
+                    Data = new { TraceId = HttpContext?.TraceIdentifier }
                 });
             }
         }
@@ -724,12 +914,63 @@ namespace SingularSystem.Controllers
                     var mustChangePassword = user.MustChangePassword;
                     var roles = await _userManager.GetRolesAsync(user);
 
+                    if (user.TwoFactorEnabled && _mfaService is not null)
+                    {
+                        var hasMfaInput = !string.IsNullOrWhiteSpace(model.MfaCode) || !string.IsNullOrWhiteSpace(model.RecoveryCode);
+                        if (!hasMfaInput)
+                        {
+                            var challengeToken = _mfaService.CreateLoginChallengeToken(user);
+                            await RecordSecurityAuditAsync(
+                                eventType: "MfaChallengeIssued",
+                                outcome: "Success",
+                                actorUserId: user.Id,
+                                actorRole: string.Join(",", roles),
+                                targetEntityType: "ApplicationUser",
+                                targetEntityId: user.Id,
+                                statusCode: StatusCodes.Status200OK);
+
+                            return Ok(new ApiResponse<LoginResponse>
+                            {
+                                Success = true,
+                                Message = "Código de autenticação em dois fatores (2FA) obrigatório.",
+                                Data = new LoginResponse
+                                {
+                                    ID = user.Id,
+                                    MfaRequired = true,
+                                    MfaChallengeToken = challengeToken,
+                                    MustChangePassword = mustChangePassword
+                                }
+                            });
+                        }
+
+                        var mfaOk = await _mfaService.VerifyLoginCodeAsync(user, model.MfaCode, model.RecoveryCode);
+                        if (!mfaOk)
+                        {
+                            await RecordSecurityAuditAsync(
+                                eventType: "MfaVerifyFailed",
+                                outcome: "Failure",
+                                actorUserId: user.Id,
+                                actorRole: string.Join(",", roles),
+                                targetEntityType: "ApplicationUser",
+                                targetEntityId: user.Id,
+                                statusCode: StatusCodes.Status400BadRequest);
+
+                            return BadRequest(new ApiResponse<object>
+                            {
+                                Success = false,
+                                ErrorCode = "INVALID_MFA_CODE",
+                                Message = "Código de verificação 2FA inválido ou expirado."
+                            });
+                        }
+                    }
+
                     if (string.IsNullOrEmpty(user.SecurityStamp))
                     {
                         await _userManager.UpdateSecurityStampAsync(user);
                     }
 
                     var (token, expiresAtUtc) = GenerateJwtToken(user, roles);
+                    SetAuthCookie(token, expiresAtUtc);
 
                     await _appDbContext.Logs.AddAsync(new Log
                     {
@@ -748,6 +989,17 @@ namespace SingularSystem.Controllers
                     await _userManager.ResetAccessFailedCountAsync(user);
                     await _userManager.UpdateAsync(user);
 
+                    await RecordSecurityAuditAsync(
+                        eventType: "LoginSuccess",
+                        outcome: "Success",
+                        actorUserId: user.Id,
+                        actorRole: string.Join(",", roles),
+                        targetEntityType: "ApplicationUser",
+                        targetEntityId: user.Id,
+                        statusCode: StatusCodes.Status200OK);
+
+                    var mfaSetupRequired = roles.Contains("Admin", StringComparer.OrdinalIgnoreCase) && !user.TwoFactorEnabled;
+
                     return Ok(new ApiResponse<LoginResponse>()
                     {
                         Success = true,
@@ -757,28 +1009,57 @@ namespace SingularSystem.Controllers
                             ID = user.Id,
                             Token = token,
                             TokenExpiration = expiresAtUtc,
-                            MustChangePassword = mustChangePassword
+                            MustChangePassword = mustChangePassword,
+                            MfaSetupRequired = mfaSetupRequired
                         }
                     });
                 }
                 else if (result.IsLockedOut)
                 {
+                    _logger.LogWarning(
+                        "Tentativa de login em conta bloqueada. UserId={UserId}",
+                        LogSanitizer.Sanitize(user.Id));
+                    await RecordSecurityAuditAsync(
+                        eventType: "LoginLockout",
+                        outcome: "Denied",
+                        actorUserId: user.Id,
+                        targetEntityType: "ApplicationUser",
+                        targetEntityId: user.Id,
+                        statusCode: StatusCodes.Status400BadRequest);
                     return BadRequest(new ApiResponse<object>
                     {
                         Success = false,
-                        Message = "Esta conta está temporariamente bloqueada devido a excesso de tentativas de login incorretas. Tente novamente em alguns minutos."
+                        Message = "Usuário ou senha incorretos"
                     });
                 }
                 else if (result.IsNotAllowed)
                 {
+                    _logger.LogWarning(
+                        "Tentativa de login em conta não permitida. UserId={UserId}",
+                        LogSanitizer.Sanitize(user.Id));
+                    await RecordSecurityAuditAsync(
+                        eventType: "LoginFailed",
+                        outcome: "Denied",
+                        actorUserId: user.Id,
+                        targetEntityType: "ApplicationUser",
+                        targetEntityId: user.Id,
+                        statusCode: StatusCodes.Status400BadRequest,
+                        detailsJson: "{\"reason\":\"not_allowed\"}");
                     return BadRequest(new ApiResponse<object>
                     {
                         Success = false,
-                        Message = "Acesso não permitido. Por favor, verifique se sua conta foi ativada."
+                        Message = "Usuário ou senha incorretos"
                     });
                 }
                 else
                 {
+                    await RecordSecurityAuditAsync(
+                        eventType: "LoginFailed",
+                        outcome: "Failure",
+                        actorUserId: user.Id,
+                        targetEntityType: "ApplicationUser",
+                        targetEntityId: user.Id,
+                        statusCode: StatusCodes.Status400BadRequest);
                     return BadRequest(new ApiResponse<object>()
                     {
                         Success = false,
@@ -873,14 +1154,54 @@ namespace SingularSystem.Controllers
 
                 var currentUserId = User.FindFirstValue(ClaimTypes.NameIdentifier);
                 var currentUser = currentUserId != null ? await _userManager.FindByIdAsync(currentUserId) : null;
-                
-                if (User.IsInRole("MunicipalManager") && currentUser != null)
+                if (currentUser == null)
                 {
-                    city = currentUser.City;
+                    return Unauthorized();
+                }
+
+                var callerRoles = await _userManager.GetRolesAsync(currentUser);
+                var isAdminCaller = callerRoles.Any(r => r.Equals("Admin", StringComparison.OrdinalIgnoreCase));
+
+                if (!isAdminCaller && (string.IsNullOrWhiteSpace(currentUser.City) || string.IsNullOrWhiteSpace(currentUser.State)))
+                {
+                    return Ok(new ApiResponse<List<UserResponse>>
+                    {
+                        Success = true,
+                        Message = "Nenhum usuário encontrado",
+                        Data = new List<UserResponse>(),
+                        Total = 0
+                    });
                 }
 
                 var query = _userManager.Users.Include(s => s.School)
                                               .AsNoTracking();
+
+                if (!isAdminCaller)
+                {
+                    var forbiddenRoleIds = await _appDbContext.Roles
+                        .Where(r => r.Name == "Admin" || r.Name == "SchoolAdmin" || r.Name == "AutonomousProfessional")
+                        .Select(r => r.Id)
+                        .ToListAsync();
+
+                    var forbiddenUserIds = await _appDbContext.UserRoles
+                        .Where(ur => forbiddenRoleIds.Contains(ur.RoleId))
+                        .Select(ur => ur.UserId)
+                        .ToListAsync();
+
+                    var privateSubTenantIds = await _appDbContext.PlanSubscriptions
+                        .AsNoTracking()
+                        .Select(s => s.TenantId)
+                        .Distinct()
+                        .ToListAsync();
+
+                    query = query.Where(u =>
+                        (u.TenantId == null || u.TenantId == "") &&
+                        !forbiddenUserIds.Contains(u.Id) &&
+                        !privateSubTenantIds.Contains(u.Id));
+
+                    state = string.Empty;
+                    city = string.Empty;
+                }
 
                 if (!string.IsNullOrWhiteSpace(searchTerm))
                 {
@@ -911,13 +1232,33 @@ namespace SingularSystem.Controllers
                     }
                 }
 
-                var total = await query.CountAsync();
+                int total;
+                List<ApplicationUser> users;
 
-                var users = await query.OrderByDescending(u => u.IsActive)
+                if (!isAdminCaller)
+                {
+                    var candidates = await query
+                        .OrderByDescending(u => u.IsActive)
+                        .ThenBy(u => u.CreatedAt)
+                        .ToListAsync();
+
+                    var scoped = candidates
+                        .Where(u => Helpers.StateMatches(currentUser.State, u.State) &&
+                                    Helpers.CityMatches(currentUser.City, u.City))
+                        .ToList();
+
+                    total = scoped.Count;
+                    users = scoped.Skip(skip).Take(pageSize).ToList();
+                }
+                else
+                {
+                    total = await query.CountAsync();
+                    users = await query.OrderByDescending(u => u.IsActive)
                                        .ThenBy(u => u.CreatedAt)
                                        .Skip(skip)
                                        .Take(pageSize)
                                        .ToListAsync();
+                }
 
                 if (users == null || users.Count == 0)
                 {
@@ -965,11 +1306,12 @@ namespace SingularSystem.Controllers
             }
             catch (Exception ex)
             {
-                _logger.LogError($"{ex.Message}");
+                LogSanitizer.LogSanitizedException(_logger, "UsersController.GetUsers", ex);
                 return BadRequest(new ApiResponse<object>
                 {
                     Success = false,
-                    Message = $"Ocorreu um erro no retorno da lista de usuários. {ex.Message}"
+                    Message = "Ocorreu um erro no retorno da lista de usuários.",
+                    Data = new { TraceId = HttpContext?.TraceIdentifier }
                 });
             }
         }
@@ -1001,6 +1343,8 @@ namespace SingularSystem.Controllers
 
                 var roles = await _userManager.GetRolesAsync(user);
                 var userResponse = ApplicationUserMapper.ToResponse(user, roles);
+                userResponse.TwoFactorEnabled = user.TwoFactorEnabled;
+                userResponse.MfaSetupRequired = roles.Contains("Admin", StringComparer.OrdinalIgnoreCase) && !user.TwoFactorEnabled;
 
                 // Preencher campos de plano — fallback Público se sem assinatura
                 try
@@ -1034,11 +1378,12 @@ namespace SingularSystem.Controllers
             }
             catch (Exception ex)
             {
-                _logger.LogError($"{ex.Message}");
+                LogSanitizer.LogSanitizedException(_logger, "UsersController.GetUser", ex);
                 return BadRequest(new ApiResponse<object>
                 {
                     Success = false,
-                    Message = $"Ocorreu um erro no retorno do usuário. {ex.Message}"
+                    Message = "Ocorreu um erro no retorno do usuário.",
+                    Data = new { TraceId = HttpContext?.TraceIdentifier }
                 });
             }
         }
@@ -1050,6 +1395,18 @@ namespace SingularSystem.Controllers
         {
             try
             {
+                var currentUserId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+                var currentUser = !string.IsNullOrEmpty(currentUserId)
+                    ? await _userManager.FindByIdAsync(currentUserId)
+                    : null;
+                if (currentUser == null)
+                {
+                    return Unauthorized();
+                }
+
+                var callerRoles = await _userManager.GetRolesAsync(currentUser);
+                var isAdminCaller = callerRoles.Any(r => r.Equals("Admin", StringComparison.OrdinalIgnoreCase));
+
                 var principals = await _appDbContext.Users.Where(u => u.IsActive)
                                                           .Join(_appDbContext.UserRoles,
                                                                 u => u.Id,
@@ -1064,6 +1421,15 @@ namespace SingularSystem.Controllers
                                                           .Include(u => u.School)
                                                           .AsNoTracking()
                                                           .ToListAsync();
+
+                if (!isAdminCaller)
+                {
+                    principals = principals
+                        .Where(p => string.IsNullOrEmpty(p.TenantId) &&
+                                    Helpers.StateMatches(currentUser.State, p.State) &&
+                                    Helpers.CityMatches(currentUser.City, p.City))
+                        .ToList();
+                }
 
                 if (principals == null || principals.Count == 0)
                 {
@@ -1101,11 +1467,12 @@ namespace SingularSystem.Controllers
             }
             catch (Exception ex)
             {
-                _logger.LogError($"{ex.Message}");
+                LogSanitizer.LogSanitizedException(_logger, "UsersController.GetPrincipals", ex);
                 return BadRequest(new ApiResponse<object>
                 {
                     Success = false,
-                    Message = $"Ocorreu um erro no retorno da lista de diretores. {ex.Message}"
+                    Message = "Ocorreu um erro no retorno da lista de diretores.",
+                    Data = new { TraceId = HttpContext?.TraceIdentifier }
                 });
             }
         }
@@ -1117,6 +1484,29 @@ namespace SingularSystem.Controllers
         {
             try
             {
+                var currentUserId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+                var currentUser = !string.IsNullOrEmpty(currentUserId)
+                    ? await _userManager.FindByIdAsync(currentUserId)
+                    : null;
+                if (currentUser == null)
+                {
+                    return Unauthorized();
+                }
+
+                var callerRoles = await _userManager.GetRolesAsync(currentUser);
+                var isAdminCaller = callerRoles.Any(r => r.Equals("Admin", StringComparison.OrdinalIgnoreCase));
+
+                if (!isAdminCaller && !Helpers.CityMatches(currentUser.City, city))
+                {
+                    return Ok(new ApiResponse<List<UserResponse>>
+                    {
+                        Success = true,
+                        Message = $"Nenhum usuário encontrado na cidade {city}",
+                        Data = new List<UserResponse>(),
+                        Total = 0
+                    });
+                }
+
                 var principals = await _appDbContext.Users.Where(u => u.IsActive)
                                                     .Join(_appDbContext.UserRoles,
                                                         u => u.Id,
@@ -1132,6 +1522,15 @@ namespace SingularSystem.Controllers
                                                     .Where(u => u.City == city)
                                                     .AsNoTracking()
                                                     .ToListAsync();
+
+                if (!isAdminCaller)
+                {
+                    principals = principals
+                        .Where(p => string.IsNullOrEmpty(p.TenantId) &&
+                                    Helpers.StateMatches(currentUser.State, p.State) &&
+                                    Helpers.CityMatches(currentUser.City, p.City))
+                        .ToList();
+                }
 
                 if (principals == null || principals.Count == 0)
                 {
@@ -1169,11 +1568,12 @@ namespace SingularSystem.Controllers
             }
             catch (Exception ex)
             {
-                _logger.LogError($"{ex.Message}");
+                LogSanitizer.LogSanitizedException(_logger, "UsersController.GetPrincipalsByCity", ex);
                 return BadRequest(new ApiResponse<object>
                 {
                     Success = false,
-                    Message = $"Ocorreu um erro no retorno dos diretores por cidade. {ex.Message}"
+                    Message = "Ocorreu um erro no retorno dos diretores por cidade.",
+                    Data = new { TraceId = HttpContext?.TraceIdentifier }
                 });
             }
         }
@@ -1222,6 +1622,33 @@ namespace SingularSystem.Controllers
                 }
 
                 var userRoles = await _userManager.GetRolesAsync(userToUpdate);
+
+                if (userId != model.ID.ToString())
+                {
+                    var caller = await _userManager.FindByIdAsync(userId);
+                    if (caller == null) return Unauthorized();
+                    var callerRoles = await _userManager.GetRolesAsync(caller);
+                    var isAdminCaller = callerRoles.Any(r => r.Equals("Admin", StringComparison.OrdinalIgnoreCase));
+
+                    if (!isAdminCaller)
+                    {
+                        var targetHasPrivateSub = await _appDbContext.PlanSubscriptions
+                            .AsNoTracking()
+                            .AnyAsync(s => s.TenantId == userToUpdate.Id);
+
+                        if (!_userManagementPolicy.CanManageUser(caller, callerRoles, userToUpdate, userRoles, targetHasPrivateSub))
+                        {
+                            return Forbid();
+                        }
+
+                        if (!Helpers.StateMatches(caller.State, model.State) ||
+                            !Helpers.CityMatches(caller.City, model.City))
+                        {
+                            return Forbid();
+                        }
+                    }
+                }
+
                 var isCoordinator = userRoles.Any(r => r.Equals("Coordinator", StringComparison.OrdinalIgnoreCase));
                 if (!string.IsNullOrWhiteSpace(model.SchoolID) && !isCoordinator)
                 {
@@ -1286,9 +1713,27 @@ namespace SingularSystem.Controllers
                     });
                 }
 
+                var emailChanged = !string.Equals(userToUpdate.Email, model.Email, StringComparison.OrdinalIgnoreCase);
+
                 ApplicationUserMapper.UpdateEntity(userToUpdate, model);
 
-                var result = await _userManager.UpdateAsync(userToUpdate);
+                IdentityResult result;
+                if (emailChanged)
+                {
+                    result = await _userManager.SetEmailAsync(userToUpdate, model.Email);
+                    if (result.Succeeded)
+                    {
+                        result = await _userManager.UpdateAsync(userToUpdate);
+                    }
+                    if (result.Succeeded)
+                    {
+                        await _userManager.UpdateSecurityStampAsync(userToUpdate);
+                    }
+                }
+                else
+                {
+                    result = await _userManager.UpdateAsync(userToUpdate);
+                }
 
                 if (!result.Succeeded)
                 {
@@ -1406,6 +1851,27 @@ namespace SingularSystem.Controllers
                     Success = false,
                     Message = $"Nenhum usuário foi encontrado com o ID {model.ID}"
                 });
+            }
+
+            if (userId != model.ID.ToString())
+            {
+                var caller = await _userManager.FindByIdAsync(userId);
+                if (caller == null) return Unauthorized();
+                var callerRoles = await _userManager.GetRolesAsync(caller);
+                var isAdminCaller = callerRoles.Any(r => r.Equals("Admin", StringComparison.OrdinalIgnoreCase));
+
+                if (!isAdminCaller)
+                {
+                    var targetRoles = await _userManager.GetRolesAsync(userToUpdate);
+                    var targetHasPrivateSub = await _appDbContext.PlanSubscriptions
+                        .AsNoTracking()
+                        .AnyAsync(s => s.TenantId == userToUpdate.Id);
+
+                    if (!_userManagementPolicy.CanManageUser(caller, callerRoles, userToUpdate, targetRoles, targetHasPrivateSub))
+                    {
+                        return Forbid();
+                    }
+                }
             }
 
             if (userId == model.ID.ToString())
@@ -1654,6 +2120,14 @@ namespace SingularSystem.Controllers
             user.UpdatedAt = DateTime.UtcNow;
 
             await _userManager.UpdateAsync(user);
+            await _userManager.UpdateSecurityStampAsync(user);
+
+            await RecordSecurityAuditAsync(
+                eventType: "ReactivateUser",
+                outcome: "Success",
+                targetEntityType: "ApplicationUser",
+                targetEntityId: user.Id,
+                statusCode: StatusCodes.Status200OK);
 
             return Ok(new ApiResponse<object>
             {
@@ -1675,6 +2149,14 @@ namespace SingularSystem.Controllers
                 });
             }
 
+            var callerId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+            var caller = !string.IsNullOrEmpty(callerId) ? await _userManager.FindByIdAsync(callerId) : null;
+            if (caller == null)
+            {
+                return Unauthorized();
+            }
+
+            var callerRoles = await _userManager.GetRolesAsync(caller);
             var succeeded = new List<string>();
             var failed = new List<object>();
 
@@ -1688,30 +2170,22 @@ namespace SingularSystem.Controllers
                     continue;
                 }
 
+                var targetRoles = await _userManager.GetRolesAsync(user);
+                var targetHasPrivateSub = await _appDbContext.PlanSubscriptions
+                    .AsNoTracking()
+                    .AnyAsync(s => s.TenantId == user.Id);
+
+                if (!_userManagementPolicy.CanManageUser(caller, callerRoles, user, targetRoles, targetHasPrivateSub))
+                {
+                    failed.Add(new { email, reason = "Sem permissão para redefinir a senha deste usuário." });
+                    continue;
+                }
+
                 user.MustChangePassword = true;
-
-                bool validationFailed = false;
-                var validationErrors = new List<string>();
-                foreach (var validator in _userManager.PasswordValidators)
-                {
-                    var validationResult = await validator.ValidateAsync(_userManager, user, DefaultNewUserPassword);
-                    if (!validationResult.Succeeded)
-                    {
-                        validationFailed = true;
-                        validationErrors.AddRange(validationResult.Errors.Select(e => e.Description));
-                    }
-                }
-
-                IdentityResult result;
-                if (validationFailed)
-                {
-                    result = IdentityResult.Failed(validationErrors.Select(desc => new IdentityError { Description = desc }).ToArray());
-                }
-                else
-                {
-                    user.PasswordHash = _userManager.PasswordHasher.HashPassword(user, DefaultNewUserPassword);
-                    result = await _userManager.UpdateSecurityStampAsync(user);
-                }
+                user.PasswordHash = null;
+                user.LockoutEnd = null;
+                await _userManager.UpdateAsync(user);
+                var result = await _userManager.UpdateSecurityStampAsync(user);
 
                 if (!result.Succeeded)
                 {
@@ -1719,8 +2193,18 @@ namespace SingularSystem.Controllers
                     continue;
                 }
 
+                await DispatchAccountSetupEmailAsync(user, isFirstAccess: false);
                 succeeded.Add(email);
             }
+
+            await RecordSecurityAuditAsync(
+                eventType: "BulkResetPassword",
+                outcome: "Success",
+                actorUserId: callerId,
+                actorRole: string.Join(",", callerRoles),
+                targetEntityType: "ApplicationUser",
+                statusCode: StatusCodes.Status200OK,
+                detailsJson: System.Text.Json.JsonSerializer.Serialize(new { succeededCount = succeeded.Count, failedCount = failed.Count }));
 
             return Ok(new ApiResponse<object>
             {
@@ -1745,11 +2229,65 @@ namespace SingularSystem.Controllers
             }
 
             await _signInManager.SignOutAsync();
+            ClearAuthCookie();
+
+            await RecordSecurityAuditAsync(
+                eventType: "Logout",
+                outcome: "Success",
+                actorUserId: userId,
+                targetEntityType: "ApplicationUser",
+                targetEntityId: userId,
+                statusCode: StatusCodes.Status200OK);
+
             return Ok(new ApiResponse<object>
             {
                 Success = true,
                 Message = "Logout realizado com sucesso"
             });
+        }
+
+        private CookieOptions BuildAuthCookieOptions(DateTime? expiresAtUtc = null)
+        {
+            var envName = Environment.GetEnvironmentVariable("ASPNETCORE_ENVIRONMENT");
+            var isDevelopment = string.Equals(envName, "Development", StringComparison.OrdinalIgnoreCase);
+            var sameSiteRaw = _configuration?["AuthCookie:SameSite"];
+            var sameSite = sameSiteRaw?.Trim().ToLowerInvariant() switch
+            {
+                "none" => SameSiteMode.None,
+                "strict" => SameSiteMode.Strict,
+                _ => SameSiteMode.Lax
+            };
+            var secure = (Request?.IsHttps == true) || !isDevelopment || sameSite == SameSiteMode.None;
+
+            var options = new CookieOptions
+            {
+                HttpOnly = true,
+                Secure = secure,
+                SameSite = sameSite,
+                Path = "/"
+            };
+
+            if (expiresAtUtc.HasValue)
+            {
+                options.Expires = new DateTimeOffset(DateTime.SpecifyKind(expiresAtUtc.Value, DateTimeKind.Utc));
+            }
+
+            return options;
+        }
+
+        private void SetAuthCookie(string token, DateTime expiresAtUtc)
+        {
+            Response?.Cookies?.Append(
+                IdentityExtensions.AuthCookieName,
+                token,
+                BuildAuthCookieOptions(expiresAtUtc));
+        }
+
+        private void ClearAuthCookie()
+        {
+            Response?.Cookies?.Delete(
+                IdentityExtensions.AuthCookieName,
+                BuildAuthCookieOptions());
         }
 
         private static UserImportSpreadsheetRow BuildSpreadsheetRowData(IRow row)
@@ -1808,8 +2346,6 @@ namespace SingularSystem.Controllers
                 Sex = rowData.Sex,
                 DateOfBirth = dateOfBirth ?? DateTime.MinValue,
                 Type = rowData.Type,
-                Password = DefaultNewUserPassword,
-                ConfirmPassword = DefaultNewUserPassword,
                 State = Helpers.NormalizeState(rowData.State),
                 City = Helpers.NormalizeCity(rowData.City),
                 Address = rowData.Address,
@@ -1923,6 +2459,231 @@ namespace SingularSystem.Controllers
 
                 return error.Description;
             }).ToList();
+        }
+
+        [HttpPost("mfa/verify-login")]
+        [AllowAnonymous]
+        [EnableRateLimiting("login")]
+        public async Task<IActionResult> VerifyMfaLogin([FromBody] SingularSystem.Domain.Security.MfaVerifyLoginRequest request)
+        {
+            if (_mfaService is null)
+                return StatusCode(StatusCodes.Status503ServiceUnavailable, new ApiResponse<object> { Success = false, Message = "Serviço MFA indisponível." });
+
+            if (request is null || !_mfaService.TryValidateLoginChallengeToken(request.ChallengeToken, out var userId))
+            {
+                return Unauthorized(new ApiResponse<object>
+                {
+                    Success = false,
+                    ErrorCode = "INVALID_MFA_CHALLENGE",
+                    Message = "Desafio de autenticação inválido ou expirado. Faça login novamente."
+                });
+            }
+
+            var user = await _userManager.FindByIdAsync(userId);
+            if (user is null || !user.IsActive || !user.TwoFactorEnabled)
+            {
+                return Unauthorized(new ApiResponse<object>
+                {
+                    Success = false,
+                    ErrorCode = "INVALID_MFA_CHALLENGE",
+                    Message = "Desafio de autenticação inválido ou expirado."
+                });
+            }
+
+            var roles = await _userManager.GetRolesAsync(user);
+            var valid = await _mfaService.VerifyLoginCodeAsync(user, request.Code, request.RecoveryCode);
+            if (!valid)
+            {
+                await RecordSecurityAuditAsync(
+                    eventType: "MfaVerifyFailed",
+                    outcome: "Failure",
+                    actorUserId: user.Id,
+                    actorRole: string.Join(",", roles),
+                    targetEntityType: "ApplicationUser",
+                    targetEntityId: user.Id,
+                    statusCode: StatusCodes.Status400BadRequest);
+
+                return BadRequest(new ApiResponse<object>
+                {
+                    Success = false,
+                    ErrorCode = "INVALID_MFA_CODE",
+                    Message = "Código 2FA ou código de recuperação inválido."
+                });
+            }
+
+            if (string.IsNullOrEmpty(user.SecurityStamp))
+                await _userManager.UpdateSecurityStampAsync(user);
+
+            var (token, expiresAtUtc) = GenerateJwtToken(user, roles);
+            SetAuthCookie(token, expiresAtUtc);
+
+            user.LastLogin = DateTime.UtcNow;
+            await _userManager.ResetAccessFailedCountAsync(user);
+            await _userManager.UpdateAsync(user);
+
+            await RecordSecurityAuditAsync(
+                eventType: "MfaVerifySuccess",
+                outcome: "Success",
+                actorUserId: user.Id,
+                actorRole: string.Join(",", roles),
+                targetEntityType: "ApplicationUser",
+                targetEntityId: user.Id,
+                statusCode: StatusCodes.Status200OK);
+
+            return Ok(new ApiResponse<LoginResponse>
+            {
+                Success = true,
+                Message = "Autenticação em dois fatores confirmada.",
+                Data = new LoginResponse
+                {
+                    ID = user.Id,
+                    Token = token,
+                    TokenExpiration = expiresAtUtc,
+                    MustChangePassword = user.MustChangePassword
+                }
+            });
+        }
+
+        [HttpGet("mfa/status")]
+        [Authorize]
+        public async Task<IActionResult> GetMfaStatus()
+        {
+            if (_mfaService is null)
+                return StatusCode(StatusCodes.Status503ServiceUnavailable, new ApiResponse<object> { Success = false, Message = "Serviço MFA indisponível." });
+
+            var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+            var user = string.IsNullOrEmpty(userId) ? null : await _userManager.FindByIdAsync(userId);
+            if (user is null) return Unauthorized();
+
+            var roles = await _userManager.GetRolesAsync(user);
+            var result = await _mfaService.GetStatusAsync(user, roles);
+            return StatusCode(result.StatusCode, new ApiResponse<SingularSystem.Domain.Security.MfaStatusDto>
+            {
+                Success = result.Success,
+                Message = result.Message,
+                Data = result.Data
+            });
+        }
+
+        [HttpPost("mfa/setup")]
+        [Authorize]
+        public async Task<IActionResult> SetupMfa()
+        {
+            if (_mfaService is null)
+                return StatusCode(StatusCodes.Status503ServiceUnavailable, new ApiResponse<object> { Success = false, Message = "Serviço MFA indisponível." });
+
+            var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+            var user = string.IsNullOrEmpty(userId) ? null : await _userManager.FindByIdAsync(userId);
+            if (user is null) return Unauthorized();
+
+            var result = await _mfaService.BeginSetupAsync(user);
+            return StatusCode(result.StatusCode, new ApiResponse<SingularSystem.Domain.Security.MfaSetupDto>
+            {
+                Success = result.Success,
+                Message = result.Message,
+                Data = result.Data
+            });
+        }
+
+        [HttpPost("mfa/enable")]
+        [Authorize]
+        public async Task<IActionResult> EnableMfa([FromBody] SingularSystem.Domain.Security.MfaEnableRequest request, CancellationToken cancellationToken)
+        {
+            if (_mfaService is null)
+                return StatusCode(StatusCodes.Status503ServiceUnavailable, new ApiResponse<object> { Success = false, Message = "Serviço MFA indisponível." });
+
+            var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+            var user = string.IsNullOrEmpty(userId) ? null : await _userManager.FindByIdAsync(userId);
+            if (user is null) return Unauthorized();
+
+            var roles = await _userManager.GetRolesAsync(user);
+            var result = await _mfaService.EnableAsync(user, roles, request?.Code ?? string.Empty, cancellationToken);
+            if (!result.Success)
+            {
+                return StatusCode(result.StatusCode, new ApiResponse<object>
+                {
+                    Success = false,
+                    ErrorCode = result.ErrorCode,
+                    Message = result.Message
+                });
+            }
+
+            var refreshedUser = await _userManager.FindByIdAsync(userId!) ?? user;
+            var (newToken, newExpiresAtUtc) = GenerateJwtToken(refreshedUser, roles);
+            SetAuthCookie(newToken, newExpiresAtUtc);
+
+            return Ok(new ApiResponse<SingularSystem.Domain.Security.MfaRecoveryCodesDto>
+            {
+                Success = true,
+                Message = result.Message,
+                Data = new SingularSystem.Domain.Security.MfaRecoveryCodesDto(
+                    result.Data!.RecoveryCodes,
+                    newExpiresAtUtc)
+            });
+        }
+
+        [HttpPost("mfa/disable")]
+        [Authorize]
+        public async Task<IActionResult> DisableMfa([FromBody] SingularSystem.Domain.Security.MfaDisableRequest request, CancellationToken cancellationToken)
+        {
+            if (_mfaService is null)
+                return StatusCode(StatusCodes.Status503ServiceUnavailable, new ApiResponse<object> { Success = false, Message = "Serviço MFA indisponível." });
+
+            var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+            var user = string.IsNullOrEmpty(userId) ? null : await _userManager.FindByIdAsync(userId);
+            if (user is null) return Unauthorized();
+
+            var roles = await _userManager.GetRolesAsync(user);
+            var result = await _mfaService.DisableAsync(user, roles, request?.CurrentPassword ?? string.Empty, cancellationToken);
+            if (result.Success)
+            {
+                var refreshedUser = await _userManager.FindByIdAsync(userId!) ?? user;
+                var (newToken, newExpiresAtUtc) = GenerateJwtToken(refreshedUser, roles);
+                SetAuthCookie(newToken, newExpiresAtUtc);
+            }
+            return StatusCode(result.StatusCode, new ApiResponse<object>
+            {
+                Success = result.Success,
+                ErrorCode = result.ErrorCode,
+                Message = result.Message
+            });
+        }
+
+        [HttpPost("mfa/recovery-codes")]
+        [Authorize]
+        public async Task<IActionResult> RegenerateMfaRecoveryCodes(CancellationToken cancellationToken)
+        {
+            if (_mfaService is null)
+                return StatusCode(StatusCodes.Status503ServiceUnavailable, new ApiResponse<object> { Success = false, Message = "Serviço MFA indisponível." });
+
+            var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+            var user = string.IsNullOrEmpty(userId) ? null : await _userManager.FindByIdAsync(userId);
+            if (user is null) return Unauthorized();
+
+            var roles = await _userManager.GetRolesAsync(user);
+            var result = await _mfaService.RegenerateRecoveryCodesAsync(user, roles, cancellationToken);
+            if (!result.Success)
+            {
+                return StatusCode(result.StatusCode, new ApiResponse<object>
+                {
+                    Success = false,
+                    ErrorCode = result.ErrorCode,
+                    Message = result.Message
+                });
+            }
+
+            var refreshedUser = await _userManager.FindByIdAsync(userId!) ?? user;
+            var (newToken, newExpiresAtUtc) = GenerateJwtToken(refreshedUser, roles);
+            SetAuthCookie(newToken, newExpiresAtUtc);
+
+            return Ok(new ApiResponse<SingularSystem.Domain.Security.MfaRecoveryCodesDto>
+            {
+                Success = true,
+                Message = result.Message,
+                Data = new SingularSystem.Domain.Security.MfaRecoveryCodesDto(
+                    result.Data!.RecoveryCodes,
+                    newExpiresAtUtc)
+            });
         }
     }
 }

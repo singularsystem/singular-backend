@@ -27,7 +27,7 @@ namespace SingularSystem.Services
         public async Task<SchoolUsersResult> ListAsync(string tenantId, int page, int pageSize, string? searchTerm = null)
         {
             if (page < 1) page = 1;
-            if (pageSize < 1) pageSize = 10;
+            pageSize = Math.Clamp(pageSize, 1, 50);
 
             var used = await CountActiveAsync(tenantId);
             var subscription = await _planService.GetCurrentSubscriptionAsync(tenantId);
@@ -85,6 +85,10 @@ namespace SingularSystem.Services
             user.IsActive = false;
             user.UpdatedAt = DateTime.UtcNow;
             var result = await _userManager.UpdateAsync(user);
+            if (result.Succeeded)
+            {
+                await _userManager.UpdateSecurityStampAsync(user);
+            }
 
             return result.Succeeded ? DeactivateUserResult.Deactivated : DeactivateUserResult.Denied;
         }

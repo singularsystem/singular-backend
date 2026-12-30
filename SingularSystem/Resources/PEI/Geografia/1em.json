@@ -1,0 +1,27 @@
+{
+  "subject": "Geografia",
+  "serie": "1º Ano - Ensino Médio",
+  "questions": [
+    {
+      "id": "EM13CHS106",
+      "tipo": "Cartografia e Linguagens",
+      "pergunta": "Utiliza mapas, gráficos e imagens de satélite para compreender fenômenos espaciais?",
+      "sugestaoNao": "Trabalhar legenda, título e rosa dos ventos em mapas simplificados antes de perguntas de interpretação.",
+      "sugestaoSimComMediacao": "Realizar leitura guiada destacando cores e escalas no mapa."
+    },
+    {
+      "id": "EM13CHS301",
+      "tipo": "Meio Ambiente",
+      "pergunta": "Problematiza hábitos de consumo e impactos socioambientais locais e globais?",
+      "sugestaoNao": "Analisar situações do bairro/cidade (lixo, água, áreas verdes) com apoio de fotos.",
+      "sugestaoSimComMediacao": "Relacionar consumo diário a cadeia produtiva e reciclagem por meio de esquemas."
+    },
+    {
+      "id": "EM13CHS206",
+      "tipo": "Espaço Geográfico",
+      "pergunta": "Analisa a ocupação humana do território, diferenciando espaços urbanos e rurais?",
+      "sugestaoNao": "Comparar imagens de áreas urbanas e rurais listando serviços, moradia e trabalho.",
+      "sugestaoSimComMediacao": "Incentivar a construção de mapa mental simples do próprio município."
+    }
+  ]
+}

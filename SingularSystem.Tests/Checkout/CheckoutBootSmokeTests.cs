@@ -12,6 +12,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using SingularSystem.Configuration;
 using SingularSystem.Controllers.Integrations;
 using SingularSystem.Integrations.Checkout;
@@ -94,6 +95,8 @@ namespace SingularSystem.Tests.Checkout
             {
                 ["ConnectionStrings:DefaultConnection"] = "Server=localhost;Database=SingularTest;",
                 ["JWTSecret"] = "a_very_secret_key_32_bytes_long_minimum!",
+                ["JwtIssuer"] = "SingularSystem",
+                ["JwtAudience"] = "SingularSystem",
                 ["S3BucketAccessKey"] = "AKIAEXAMPLEKEY123",
                 ["S3BucketSecretKey"] = "SECRETKEYEXAMPLE1234567890",
                 ["S3BucketName"] = "test-bucket",
@@ -121,7 +124,7 @@ namespace SingularSystem.Tests.Checkout
 
             using var harness = new CheckoutTestHarness();
 
-            var builder = WebApplication.CreateBuilder();
+            var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = Environments.Development });
             builder.Configuration.AddInMemoryCollection(configDict);
             builder.WebHost.UseKestrel().UseUrls("http://127.0.0.1:0");
 

@@ -39,19 +39,22 @@ namespace SingularSystem.Jobs
         private readonly ICheckoutJobScheduler _jobScheduler;
         private readonly ILogger<PublicAccountEmailJob> _logger;
         private readonly CheckoutOptions _checkoutOptions;
+        private readonly CheckoutPayloadProtector? _payloadProtector;
 
         public PublicAccountEmailJob(
             UserManager<ApplicationUser> userManager,
             IProvisioningService provisioningService,
             ICheckoutJobScheduler jobScheduler,
             ILogger<PublicAccountEmailJob> logger,
-            IOptions<CheckoutOptions>? checkoutOptions = null)
+            IOptions<CheckoutOptions>? checkoutOptions = null,
+            CheckoutPayloadProtector? payloadProtector = null)
         {
             _userManager = userManager ?? throw new ArgumentNullException(nameof(userManager));
             _provisioningService = provisioningService ?? throw new ArgumentNullException(nameof(provisioningService));
             _jobScheduler = jobScheduler ?? throw new ArgumentNullException(nameof(jobScheduler));
             _logger = logger ?? throw new ArgumentNullException(nameof(logger));
             _checkoutOptions = checkoutOptions?.Value ?? new CheckoutOptions();
+            _payloadProtector = payloadProtector;
         }
 
         public async Task ExecuteAsync(
@@ -113,6 +116,9 @@ namespace SingularSystem.Jobs
 
                 // Req 9.4 & 17.3: gera token e enfileira PasswordReset com Nonce_Email único e ExternalOrderId opaco
                 var resetToken = await _userManager.GeneratePasswordResetTokenAsync(user);
+                var queuedResetToken = _payloadProtector is not null
+                    ? _payloadProtector.ProtectToken(resetToken)
+                    : resetToken;
                 var nonce = Guid.NewGuid().ToString("N");
 
                 _jobScheduler.EnqueueEmail(new CheckoutEmailDispatchRequest(
@@ -121,7 +127,7 @@ namespace SingularSystem.Jobs
                     EmailType: CheckoutEmailType.PasswordReset,
                     RecipientEmail: user.Email,
                     RecipientName: user.FullName,
-                    FirstAccessToken: resetToken,
+                    FirstAccessToken: queuedResetToken,
                     ResendNonce: nonce));
 
                 _logger.LogInformation(

@@ -1,4 +1,5 @@
-﻿using SingularSystem.DTOs.Portage;
+﻿using SingularSystem.Authorization;
+using SingularSystem.DTOs.Portage;
 using SingularSystem.Extensions;
 using SingularSystem.Interfaces;
 using SingularSystem.Mappers;
@@ -16,6 +17,7 @@ using static Microsoft.EntityFrameworkCore.DbLoggerCategory;
 namespace SingularSystem.Controllers
 {
     [Authorize]
+    [NoSecretary]
     [Route("api/v1/[controller]")]
     [ApiController]
     public class PortageController : BaseController
@@ -45,7 +47,35 @@ namespace SingularSystem.Controllers
                     return ValidationProblem();
                 }
 
+                var currentUser = await _appDbContext.Users.FirstOrDefaultAsync(u => u.Id == CurrentUserId);
+                if (currentUser == null) return Unauthorized();
+                var userManager = HttpContext?.RequestServices?.GetService<Microsoft.AspNetCore.Identity.UserManager<ApplicationUser>>();
+                var roles = userManager != null
+                    ? await userManager.GetRolesAsync(currentUser)
+                    : User.FindAll(ClaimTypes.Role).Select(c => c.Value).ToList();
+
+                var student = await _appDbContext.Students.AsNoTracking()
+                    .Include(s => s.School)
+                    .FirstOrDefaultAsync(s => s.ID == model.StudentID);
+                if (student == null)
+                {
+                    return NotFound(new ApiResponse<object>
+                    {
+                        Success = false,
+                        Message = $"Estudante com ID {model.StudentID} não encontrado"
+                    });
+                }
+
+                if (!HasStudentAccess(currentUser, student, roles))
+                {
+                    return StatusCode(StatusCodes.Status403Forbidden, DocumentAccessDenied.Body());
+                }
+
                 var portage = PortageGuideMapper.ToEntity(model, CurrentUserId);
+                if (TenantContext?.IsPrivatePlan == true)
+                {
+                    portage.TenantId = TenantContext.TenantId;
+                }
 
                 await _appDbContext.PortageGuides.AddAsync(portage);
                 await _appDbContext.SaveChangesAsync();
@@ -85,7 +115,8 @@ namespace SingularSystem.Controllers
                 return BadRequest(new ApiResponse<object>()
                 {
                     Success = false,
-                    Message = $"Ocorreu um erro ao criar o guia Portage. {ex.Message}"
+                    Message = "Ocorreu um erro ao criar o guia Portage.",
+                    Data = new { TraceId = HttpContext?.TraceIdentifier }
                 });
             }
         }
@@ -99,7 +130,7 @@ namespace SingularSystem.Controllers
             try
             {
                 const int maxPageSize = 50;
-                pageSize = Math.Min(pageSize, maxPageSize);
+                pageSize = Math.Clamp(pageSize, 1, maxPageSize);
                 page = Math.Max(page, 1);
                 var skip = (page - 1) * pageSize;
 
@@ -111,6 +142,7 @@ namespace SingularSystem.Controllers
                     return Unauthorized();
                 }
 
+                var isAdmin = User.IsInRole("Admin");
                 var isTeacher = User.IsInRole("Teacher");
                 var isCoordinator = User.IsInRole("Coordinator");
                 var isPrincipal = User.IsInRole("Principal");
@@ -122,21 +154,37 @@ namespace SingularSystem.Controllers
                                                        .Include(pg => pg.Responses)
                                                        .Include(u => u.User)
                                                        .AsNoTracking()
-                                                       .WhereStudentInTenant(TenantContext);
+                                                       .WhereStudentInTenant(TenantContext, isAdmin);
 
-                if (isTeacher && currentUser != null)
+                if (!isAdmin && TenantContext?.IsPrivatePlan != true)
+                {
+                    if (isTeacher)
+                    {
+                        query = query.Where(p => p.UserID == CurrentUserId);
+                    }
+                    else if (isPrincipal)
+                    {
+                        query = query.Where(p => p.Student != null && currentUser.SchoolID != null && p.Student.SchoolID == currentUser.SchoolID);
+                    }
+                    else if (isCoordinator || isMunicipalManager)
+                    {
+                        query = query.Where(p => p.Student != null &&
+                            ((p.Student.City == currentUser.City && p.Student.State == currentUser.State) ||
+                             (p.Student.School != null && p.Student.School.City == currentUser.City && p.Student.School.State == currentUser.State)));
+                    }
+                    else
+                    {
+                        // Deny-by-default municipal/school scope for any other non-Admin role
+                        query = query.Where(p => p.Student != null &&
+                            ((!string.IsNullOrEmpty(currentUser.City) && !string.IsNullOrEmpty(currentUser.State) &&
+                              ((p.Student.City == currentUser.City && p.Student.State == currentUser.State) ||
+                               (p.Student.School != null && p.Student.School.City == currentUser.City && p.Student.School.State == currentUser.State))) ||
+                             (currentUser.SchoolID != null && p.Student.SchoolID == currentUser.SchoolID)));
+                    }
+                }
+                else if (TenantContext?.IsPrivatePlan == true && isTeacher)
                 {
                     query = query.Where(p => p.UserID == CurrentUserId);
-                }
-
-                if (isPrincipal && currentUser != null)
-                {
-                    query = query.Where(p => p.Student != null && p.Student.SchoolID == currentUser.SchoolID);
-                }
-
-                if ((isCoordinator || isMunicipalManager) && currentUser != null)
-                {
-                    query = query.Where(p => p.Student != null && p.Student.School != null && p.Student.School.City == currentUser.City && p.Student.School.State == currentUser.State);
                 }
 
                 if (!string.IsNullOrWhiteSpace(searchTerm))
@@ -180,7 +228,8 @@ namespace SingularSystem.Controllers
                 return BadRequest(new ApiResponse<object>()
                 {
                     Success = false,
-                    Message = $"Ocorreu um erro ao retornar a lista de guias Portage. {ex.Message}"
+                    Message = "Ocorreu um erro ao retornar a lista de guias Portage.",
+                    Data = new { TraceId = HttpContext?.TraceIdentifier }
                 });
             }
         }
@@ -218,7 +267,7 @@ namespace SingularSystem.Controllers
                     .Include(s => s.School)
                     .FirstOrDefaultAsync(s => s.ID == portage.StudentID);
 
-                if (student != null && IsOutsideTenant(currentUser, student, roles))
+                if (!roles.Contains("Admin") && (student == null || IsOutsideTenant(currentUser, student, roles)))
                 {
                     return StatusCode(StatusCodes.Status403Forbidden, DocumentAccessDenied.Body());
                 }
@@ -238,7 +287,8 @@ namespace SingularSystem.Controllers
                 return BadRequest(new ApiResponse<object>()
                 {
                     Success = false,
-                    Message = $"Ocorreu um erro ao retornar a lista de guias Portage. {ex.Message}"
+                    Message = "Ocorreu um erro ao retornar a lista de guias Portage.",
+                    Data = new { TraceId = HttpContext?.TraceIdentifier }
                 });
             }
         }
@@ -329,7 +379,8 @@ namespace SingularSystem.Controllers
                 return BadRequest(new ApiResponse<object>()
                 {
                     Success = false,
-                    Message = $"Ocorreu um erro ao retornar a lista de guias Portage. {ex.Message}"
+                    Message = "Ocorreu um erro ao retornar a lista de guias Portage.",
+                    Data = new { TraceId = HttpContext?.TraceIdentifier }
                 });
             }
         }
@@ -349,6 +400,7 @@ namespace SingularSystem.Controllers
                 }
 
                 var portage = await _appDbContext.PortageGuides
+                                                   .Include(p => p.Student).ThenInclude(s => s!.School)
                                                    .Include(p => p.Responses)
                                                    .AsSplitQuery()
                                                    .FirstOrDefaultAsync(p => p.ID == model.ID);
@@ -360,6 +412,24 @@ namespace SingularSystem.Controllers
                         Success = false,
                         Message = $"Nenhum Guia Portage foi encontrado com o ID {model.ID}"
                     });
+                }
+
+                var currentUser = await _appDbContext.Users.FirstOrDefaultAsync(u => u.Id == CurrentUserId);
+                if (currentUser == null) return Unauthorized();
+                var userManager = HttpContext?.RequestServices?.GetService<Microsoft.AspNetCore.Identity.UserManager<ApplicationUser>>();
+                var roles = userManager != null
+                    ? await userManager.GetRolesAsync(currentUser)
+                    : User.FindAll(ClaimTypes.Role).Select(c => c.Value).ToList();
+                var isAdmin = roles.Contains("Admin");
+
+                if (!isAdmin && (portage.Student == null || !HasStudentAccess(currentUser, portage.Student, roles)))
+                {
+                    return StatusCode(StatusCodes.Status403Forbidden, DocumentAccessDenied.Body());
+                }
+
+                if (!isAdmin && !string.Equals(portage.UserID, CurrentUserId, StringComparison.Ordinal))
+                {
+                    return Forbid();
                 }
 
                 _appDbContext.PortageGuideResponses.RemoveRange(portage.Responses);
@@ -403,7 +473,8 @@ namespace SingularSystem.Controllers
                 return BadRequest(new ApiResponse<object>()
                 {
                     Success = false,
-                    Message = $"Ocorreu um erro ao atualizar Guia Portage. {ex.Message}"
+                    Message = "Ocorreu um erro ao atualizar Guia Portage.",
+                    Data = new { TraceId = HttpContext?.TraceIdentifier }
                 });
             }
         }
@@ -431,7 +502,9 @@ namespace SingularSystem.Controllers
                 }
 
                 var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
-                var portage = await _appDbContext.PortageGuides.FirstOrDefaultAsync(temp => temp.ID == id);
+                var portage = await _appDbContext.PortageGuides
+                    .Include(p => p.Student).ThenInclude(s => s!.School)
+                    .FirstOrDefaultAsync(temp => temp.ID == id);
 
                 if (portage == null)
                 {
@@ -440,6 +513,24 @@ namespace SingularSystem.Controllers
                         Success = false,
                         Message = $"Guia Portage com ID {id} não encontrado"
                     });
+                }
+
+                var currentUser = await _appDbContext.Users.FirstOrDefaultAsync(u => u.Id == userId);
+                if (currentUser == null) return Unauthorized();
+                var userManager = HttpContext?.RequestServices?.GetService<Microsoft.AspNetCore.Identity.UserManager<ApplicationUser>>();
+                var roles = userManager != null
+                    ? await userManager.GetRolesAsync(currentUser)
+                    : User.FindAll(ClaimTypes.Role).Select(c => c.Value).ToList();
+                var isAdmin = roles.Contains("Admin");
+
+                if (!isAdmin && (portage.Student == null || !HasStudentAccess(currentUser, portage.Student, roles)))
+                {
+                    return StatusCode(StatusCodes.Status403Forbidden, DocumentAccessDenied.Body());
+                }
+
+                if (!isAdmin && !string.Equals(portage.UserID, CurrentUserId, StringComparison.Ordinal))
+                {
+                    return Forbid();
                 }
 
                 _appDbContext.PortageGuides.Remove(portage);

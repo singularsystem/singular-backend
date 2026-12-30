@@ -53,9 +53,16 @@ namespace SingularSystem.Tests
             const string documentToken = "necksign-envelope-abc123";
             const string signedUrl = "https://necksign.app/envelopes/abc123/download?token=xyz";
 
-            // Caminho do provedor: nenhuma entidade S3-própria no banco (lookup não encontra nada),
-            // então o controller consulta o provedor via ISignatureService.
+            // Caminho do provedor: entidade local ainda em progresso (não migrada ao S3 próprio),
+            // então o controller consulta o provedor via ISignatureService (fail-closed exige lookup local).
             using var db = CreateContext();
+            db.Reports.Add(new Report
+            {
+                ID = Guid.NewGuid(),
+                DocumentToken = documentToken,
+                DocumentStatus = Status.InProgress
+            });
+            await db.SaveChangesAsync();
 
             var signatureService = new FakeSignatureService(new SignatureDocumentDetails
             {
@@ -165,9 +172,16 @@ namespace SingularSystem.Tests
         {
             const string documentToken = "necksign-envelope-pending-55aa";
 
-            // Caminho do provedor: banco vazio (nenhuma entidade S3-própria) → não há fallback,
+            // Caminho do provedor: entidade local em progresso (sem fallback S3 próprio) →
             // o controller consulta o provedor via ISignatureService (Req 3.1).
             using var db = CreateContext();
+            db.Reports.Add(new Report
+            {
+                ID = Guid.NewGuid(),
+                DocumentToken = documentToken,
+                DocumentStatus = Status.InProgress
+            });
+            await db.SaveChangesAsync();
 
             // Provedor devolve detalhes de um documento AINDA NÃO assinado: Status != Signed
             // (Pending) e SignedFileUrl == null. É o gatilho do ramo 409 do controller.
@@ -252,10 +266,9 @@ namespace SingularSystem.Tests
             var body = Assert.IsType<ApiResponse<object>>(notFound.Value);
             Assert.False(body.Success);
 
-            // O provedor foi consultado (ramo do provedor), com bypassCooldown: true, e retornou null.
-            Assert.Equal(1, signatureService.GetDocumentDetailsCallCount);
-            Assert.Equal(documentToken, signatureService.LastRequestedToken);
-            Assert.True(signatureService.LastBypassCooldown);
+            // Fail-closed: token inexistente localmente → 404 Not Found SEM consultar o provedor externo.
+            Assert.Equal(0, signatureService.GetDocumentDetailsCallCount);
+            Assert.Null(signatureService.LastRequestedToken);
         }
 
         // Validates: Requirement 10.5, 5.1
@@ -274,9 +287,16 @@ namespace SingularSystem.Tests
                 "secret-internal-detail: bucket=singular-private-bucket key=signed/reports/secret.pdf "
                 + "endpoint=https://provider.internal/api token=" + documentToken;
 
-            // Caminho do provedor: banco vazio (nenhuma entidade S3-própria), então o controller
+            // Caminho do provedor: entidade local em progresso (sem fallback S3 próprio), então o controller
             // consulta o provedor — cujo GetDocumentDetails LANÇA, acionando o ramo catch.
             using var db = CreateContext();
+            db.Reports.Add(new Report
+            {
+                ID = Guid.NewGuid(),
+                DocumentToken = documentToken,
+                DocumentStatus = Status.InProgress
+            });
+            await db.SaveChangesAsync();
 
             var signatureService =
                 FakeSignatureService.ThatThrows(new InvalidOperationException(internalMessage));

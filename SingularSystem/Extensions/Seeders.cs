@@ -3,6 +3,7 @@ using SingularSystem.Models.Entities;
 using SingularSystem.Models.Enums;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Hosting;
 
 namespace SingularSystem.Extensions
 {
@@ -599,6 +600,9 @@ namespace SingularSystem.Extensions
             return Task.CompletedTask;
         }
 
+        internal static bool ShouldSeedDevelopmentFixtures(IHostEnvironment environment)
+            => environment.IsDevelopment();
+
         public static async Task<WebApplication> SeedIdentityData(this WebApplication app)
         {
             using (var scope = app.Services.CreateScope())
@@ -611,7 +615,10 @@ namespace SingularSystem.Extensions
 
                 await SeedRolesAsync(roleManager);
                 await SeedAdminUserAsync(userManager, roleManager);
-                await SeedModule3TestDataAsync(userManager, roleManager, db);
+                if (ShouldSeedDevelopmentFixtures(app.Environment))
+                {
+                    await SeedModule3TestDataAsync(userManager, roleManager, db);
+                }
                 await SeedAsync(db);
             }
 

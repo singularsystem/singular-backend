@@ -41,10 +41,17 @@ namespace SingularSystem.Controllers
             return policy.CanAccess(user, student, roles, TenantContext);
         }
 
+        protected IDocumentImmutabilityPolicy DocumentImmutabilityPolicy =>
+            HttpContext?.RequestServices?.GetService<IDocumentImmutabilityPolicy>()
+            ?? SingularSystem.Services.DocumentImmutabilityPolicy.Default;
+
+        protected IClinicalAccessGuard? ClinicalAccessGuard =>
+            HttpContext?.RequestServices?.GetService<IClinicalAccessGuard>();
+
         /// <summary>
-        /// Atalho para controllers cujo ramo Público não muda: só aplica a trava de tenant.
+        /// Verifica se o aluno está fora do escopo autorizado do usuário (tanto em Plano_Privado quanto em Plano_Público).
         /// </summary>
         protected bool IsOutsideTenant(ApplicationUser user, Student student, IList<string> roles)
-            => TenantContext?.IsPrivatePlan == true && !HasStudentAccess(user, student, roles);
+            => !HasStudentAccess(user, student, roles);
     }
 }

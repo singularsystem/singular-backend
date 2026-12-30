@@ -1,0 +1,27 @@
+{
+  "subject": "História",
+  "serie": "1º Ano - Ensino Médio",
+  "questions": [
+    {
+      "id": "EM13CHS101",
+      "tipo": "Fontes Históricas",
+      "pergunta": "Identifica, analisa e compara diferentes fontes e narrativas históricas, reconhecendo pontos de vista?",
+      "sugestaoNao": "Apresentar uma imagem histórica e um texto curto com perguntas guiadas (o que mostra, quem produziu, quando).",
+      "sugestaoSimComMediacao": "Comparar duas versões de um mesmo fato destacando semelhanças e diferenças."
+    },
+    {
+      "id": "EM13CHS102",
+      "tipo": "Tempo e Sociedade",
+      "pergunta": "Analisa processos de permanência e mudança em sociedades antigas, medievais e modernas?",
+      "sugestaoNao": "Utilizar linha do tempo ilustrada relacionando passado e elementos presentes na atualidade.",
+      "sugestaoSimComMediacao": "Organizar eventos em cartões cronológicos com palavras-chave."
+    },
+    {
+      "id": "EM13CHS201",
+      "tipo": "Cultura e Território",
+      "pergunta": "Analisa e caracteriza dinâmicas das populações, migrações e formação cultural ao longo da história?",
+      "sugestaoNao": "Usar mapas históricos simplificados acompanhados de legendas visuais e perguntas diretas.",
+      "sugestaoSimComMediacao": "Relacionar fluxos migratórios históricos à diversidade cultural brasileira."
+    }
+  ]
+}

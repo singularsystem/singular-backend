@@ -55,6 +55,7 @@ namespace SingularSystem.Controllers
         }
 
         [HttpPost]
+        [SingularSystem.Filters.AdminAudited("AdminUpsertNeckBookConfig")]
         public async Task<IActionResult> UpsertConfig(
             [FromBody] UpsertMunicipalityNeckBookConfigRequest request,
             CancellationToken ct = default)

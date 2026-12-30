@@ -1,6 +1,7 @@
 **/.classpath
 **/.dockerignore
 **/.env
+**/.env*
 **/.git
 **/.gitignore
 **/.project
@@ -21,10 +22,9 @@
 **/obj
 **/secrets.dev.yaml
 **/values.dev.yaml
+appsettings.Development.json
+appsettings.*.local.json
+scripts/
+*.log
 LICENSE
 README.md
-!**/.gitignore
-!.git/HEAD
-!.git/config
-!.git/packed-refs
-!.git/refs/heads/**

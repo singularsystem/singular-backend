@@ -6,6 +6,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using SingularSystem.Controllers;
+using SingularSystem.Hubs;
 using SingularSystem.Models.Entities;
 using SingularSystem.Services;
 using Microsoft.AspNetCore.Http;

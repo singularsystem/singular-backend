@@ -12,6 +12,7 @@ using Microsoft.EntityFrameworkCore;
 using SingularSystem.Controllers;
 using SingularSystem.Domain.Plans.Enums;
 using SingularSystem.Jobs;
+using SingularSystem.Security;
 using SingularSystem.Services;
 using Xunit;
 
@@ -233,7 +234,9 @@ namespace SingularSystem.Tests.Checkout
             });
             await harness.DrainEnqueuedJobsAsync(alsoDrainEmails: false);
 
-            var token = harness.Scheduler.EnqueuedEmails.Single().FirstAccessToken!;
+            var protectedToken = harness.Scheduler.EnqueuedEmails.Single().FirstAccessToken!;
+            Assert.StartsWith(CheckoutPayloadProtector.ProtectedTokenPrefix, protectedToken, StringComparison.Ordinal);
+            var token = harness.Protector.UnprotectToken(protectedToken);
             var controller = new UsersFirstAccessController(harness.ProvisioningService, harness.UserManager);
 
             // Primeiro uso -> sucesso, MustChangePassword = false, senha autenticável

@@ -1,4 +1,5 @@
-﻿using SingularSystem.Models.Entities;
+﻿using SingularSystem.Hubs;
+using SingularSystem.Models.Entities;
 using SingularSystem.Models.Enums;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.SignalR;
@@ -152,26 +153,6 @@ namespace SingularSystem.Services
                 _logger.LogError(ex.Message);
                 throw;
             }
-        }
-    }
-
-    public class NotificationHub : Hub
-    {
-        //public override Task OnConnectedAsync()
-        //{
-        //    var userId = Context.UserIdentifier;
-        //    Console.WriteLine($"Conectado: ConnectionId={Context.ConnectionId}, UserId={userId}");
-        //    return base.OnConnectedAsync();
-        //}
-
-        public async Task SendNotificationToUser(string userId, string title, string message, string actionURL)
-        {
-            await Clients.User(userId).SendAsync("ReceiveNotification", new
-            {
-                title,
-                message,
-                actionURL
-            });
         }
     }
 }

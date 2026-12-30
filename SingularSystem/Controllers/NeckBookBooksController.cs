@@ -2,7 +2,10 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+using SingularSystem.Domain.NeckBook;
 using SingularSystem.DTOs.NeckBook;
+using SingularSystem.Models;
 using SingularSystem.Models.Entities;
 using SingularSystem.Services;
 using Microsoft.AspNetCore.Authorization;
@@ -31,12 +34,15 @@ namespace SingularSystem.Controllers
         public const string NeckBookUnavailableCode = "NECKBOOK_UNAVAILABLE";
         public const string NeckBookUnavailableMessage = "O serviço de geração de livros (NeckBook) está temporariamente indisponível.";
 
+        private static readonly Regex SafeIdentifierRegex = new(@"^[A-Za-z0-9_-]{1,128}$", RegexOptions.Compiled);
+
         private readonly IHttpClientFactory _httpClientFactory;
         private readonly UserManager<ApplicationUser> _userManager;
         private readonly AppDbContext _db;
         private readonly IMunicipalityNeckBookKeyResolver _keyResolver;
         private readonly NeckBookPayloadAssembler _payloadAssembler;
         private readonly ILogger<NeckBookBooksController> _logger;
+        private readonly INeckBookOwnershipStore? _ownershipStore;
 
         public NeckBookBooksController(
             IHttpClientFactory httpClientFactory,
@@ -44,7 +50,8 @@ namespace SingularSystem.Controllers
             AppDbContext db,
             IMunicipalityNeckBookKeyResolver keyResolver,
             NeckBookPayloadAssembler payloadAssembler,
-            ILogger<NeckBookBooksController> logger)
+            ILogger<NeckBookBooksController> logger,
+            INeckBookOwnershipStore? ownershipStore = null)
         {
             _httpClientFactory = httpClientFactory;
             _userManager = userManager;
@@ -52,6 +59,43 @@ namespace SingularSystem.Controllers
             _keyResolver = keyResolver;
             _payloadAssembler = payloadAssembler;
             _logger = logger;
+            _ownershipStore = ownershipStore;
+        }
+
+        private static bool IsSafeIdentifier(string? value) =>
+            !string.IsNullOrWhiteSpace(value) && SafeIdentifierRegex.IsMatch(value);
+
+        private IActionResult? ValidateIdentifierOrOwnership(string identifier, ApplicationUser user, IList<string> roles)
+        {
+            if (!IsSafeIdentifier(identifier))
+            {
+                return BadRequest(new
+                {
+                    code = "INVALID_IDENTIFIER",
+                    message = "Identificador inválido."
+                });
+            }
+
+            if (_ownershipStore is not null && !roles.Contains("Admin"))
+            {
+                var owner = _ownershipStore.GetOwner(identifier);
+                if (owner is not null)
+                {
+                    var isSameUser = string.Equals(owner.UserId, user.Id, StringComparison.Ordinal);
+                    var isSameMunicipality = Helpers.StateMatches(owner.State, user.State)
+                        && Helpers.CityMatches(owner.City, user.City);
+                    if (!isSameUser && !isSameMunicipality)
+                    {
+                        return StatusCode(StatusCodes.Status403Forbidden, new
+                        {
+                            code = "NECKBOOK_OWNERSHIP_DENIED",
+                            message = "Você não possui permissão para acessar este livro ou tarefa."
+                        });
+                    }
+                }
+            }
+
+            return null;
         }
 
         /// <summary>
@@ -119,7 +163,7 @@ namespace SingularSystem.Controllers
                 Content = new StringContent(serializedBody, Encoding.UTF8, "application/json")
             };
 
-            return await SendToNeckBookAsync(request, apiKey!, "generate", identifier: null, ct);
+            return await SendToNeckBookAsync(request, apiKey!, "generate", identifier: null, ct, ownerUser: user);
         }
 
         /// <summary>
@@ -128,11 +172,14 @@ namespace SingularSystem.Controllers
         [HttpGet("jobs/{jobId}")]
         public async Task<IActionResult> GetJobStatus([FromRoute] string jobId, CancellationToken ct = default)
         {
-            var (authError, _, _, apiKey) = await AuthorizeAndResolveMunicipalityKeyAsync(ct);
+            var (authError, user, roles, apiKey) = await AuthorizeAndResolveMunicipalityKeyAsync(ct);
             if (authError is not null)
             {
                 return authError;
             }
+
+            var validationError = ValidateIdentifierOrOwnership(jobId, user!, roles!);
+            if (validationError is not null) return validationError;
 
             using var request = new HttpRequestMessage(HttpMethod.Get, $"v1/books/jobs/{Uri.EscapeDataString(jobId)}");
             return await SendToNeckBookAsync(request, apiKey!, "get_job", jobId, ct);
@@ -144,11 +191,14 @@ namespace SingularSystem.Controllers
         [HttpGet("{bookId}/draft")]
         public async Task<IActionResult> GetDraft([FromRoute] string bookId, CancellationToken ct = default)
         {
-            var (authError, _, _, apiKey) = await AuthorizeAndResolveMunicipalityKeyAsync(ct);
+            var (authError, user, roles, apiKey) = await AuthorizeAndResolveMunicipalityKeyAsync(ct);
             if (authError is not null)
             {
                 return authError;
             }
+
+            var validationError = ValidateIdentifierOrOwnership(bookId, user!, roles!);
+            if (validationError is not null) return validationError;
 
             using var request = new HttpRequestMessage(HttpMethod.Get, $"v1/books/{Uri.EscapeDataString(bookId)}/draft");
             return await SendToNeckBookAsync(request, apiKey!, "get_draft", bookId, ct);
@@ -163,11 +213,14 @@ namespace SingularSystem.Controllers
             [FromBody] JsonElement draftBody,
             CancellationToken ct = default)
         {
-            var (authError, _, _, apiKey) = await AuthorizeAndResolveMunicipalityKeyAsync(ct);
+            var (authError, user, roles, apiKey) = await AuthorizeAndResolveMunicipalityKeyAsync(ct);
             if (authError is not null)
             {
                 return authError;
             }
+
+            var validationError = ValidateIdentifierOrOwnership(bookId, user!, roles!);
+            if (validationError is not null) return validationError;
 
             var rawBody = draftBody.ValueKind == JsonValueKind.Undefined
                 ? "{}"
@@ -195,6 +248,9 @@ namespace SingularSystem.Controllers
             {
                 return authError;
             }
+
+            var validationError = ValidateIdentifierOrOwnership(bookId, user!, roles!);
+            if (validationError is not null) return validationError;
 
             JsonObject payloadObj;
             if (approveBody.HasValue && approveBody.Value.ValueKind == JsonValueKind.Object)
@@ -254,6 +310,15 @@ namespace SingularSystem.Controllers
                 }), null, null, null);
             }
 
+            if (TenantContext?.IsPrivatePlan == true && !roles.Contains("Admin"))
+            {
+                return (StatusCode(StatusCodes.Status403Forbidden, new
+                {
+                    code = "NECKBOOK_PUBLIC_ONLY",
+                    message = "A geração de livros está disponível apenas para a rede pública habilitada."
+                }), null, null, null);
+            }
+
             var apiKey = await _keyResolver.ResolveApiKeyAsync(user.State, user.City, ct);
             if (string.IsNullOrWhiteSpace(apiKey))
             {
@@ -272,7 +337,8 @@ namespace SingularSystem.Controllers
             string apiKey,
             string operation,
             string? identifier,
-            CancellationToken ct)
+            CancellationToken ct,
+            ApplicationUser? ownerUser = null)
         {
             request.Headers.Remove("Authorization");
             request.Headers.TryAddWithoutValidation("Authorization", $"ApiKey {apiKey}");
@@ -302,7 +368,17 @@ namespace SingularSystem.Controllers
             using (response)
             {
                 var bodyBytes = await response.Content.ReadAsByteArrayAsync(ct);
-                var contentType = response.Content.Headers.ContentType?.ToString() ?? "application/json; charset=utf-8";
+                var rawContentType = response.Content.Headers.ContentType?.MediaType;
+                var safeContentType =
+                    string.Equals(rawContentType, "application/json", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(rawContentType, "application/problem+json", StringComparison.OrdinalIgnoreCase)
+                        ? (response.Content.Headers.ContentType?.ToString() ?? "application/json; charset=utf-8")
+                        : "application/json; charset=utf-8";
+
+                if (ownerUser is not null && response.IsSuccessStatusCode && _ownershipStore is not null && bodyBytes.Length > 0)
+                {
+                    RegisterOwnershipFromGenerateResponse(bodyBytes, ownerUser);
+                }
 
                 // Req 17.3: registra apenas identificadores não sensíveis (nunca chave de API nem PII)
                 _logger.LogInformation(
@@ -319,7 +395,38 @@ namespace SingularSystem.Controllers
                 return new NeckBookPassthroughResult(
                     (int)response.StatusCode,
                     bodyBytes,
-                    contentType);
+                    safeContentType);
+            }
+        }
+
+        private void RegisterOwnershipFromGenerateResponse(byte[] bodyBytes, ApplicationUser ownerUser)
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(bodyBytes);
+                if (doc.RootElement.ValueKind != JsonValueKind.Object) return;
+                var record = new NeckBookOwnershipRecord(
+                    ownerUser.Id,
+                    ownerUser.TenantId,
+                    ownerUser.State,
+                    ownerUser.City);
+
+                foreach (var propName in new[] { "job_id", "jobId", "book_id", "bookId", "id" })
+                {
+                    if (doc.RootElement.TryGetProperty(propName, out var prop) &&
+                        prop.ValueKind == JsonValueKind.String)
+                    {
+                        var val = prop.GetString();
+                        if (IsSafeIdentifier(val))
+                        {
+                            _ownershipStore!.Register(val!, record);
+                        }
+                    }
+                }
+            }
+            catch (JsonException)
+            {
+                // Melhor esforço: resposta não-JSON não deve interromper o passthrough.
             }
         }
     }

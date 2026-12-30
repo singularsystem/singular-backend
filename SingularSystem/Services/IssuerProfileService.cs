@@ -144,6 +144,11 @@ public class IssuerProfileService : IIssuerProfileService
             maxBytes = cfgMax;
         }
 
+        if (file.Length > maxBytes)
+        {
+            throw new InvalidOperationException($"O logotipo excede o tamanho máximo permitido de {maxBytes} bytes.");
+        }
+
         int minWidthPx = LogoValidator.DefaultMinWidthPx;
         if (int.TryParse(_configuration["Issuer:LogoMinWidthPx"], out var cfgMinW) && cfgMinW > 0)
         {
@@ -181,12 +186,26 @@ public class IssuerProfileService : IIssuerProfileService
             await _context.SaveChangesAsync(ct);
         }
 
+        var previousLogoKey = profile.LogoObjectKey;
         var objectKey = await _logoStore.SaveAsync(profile.Id, validation.Logo, ct);
         profile.LogoObjectKey = objectKey;
         profile.LogoContentType = validation.Logo.ContentType;
         profile.UpdatedAt = DateTime.UtcNow;
 
         await _context.SaveChangesAsync(ct);
+
+        if (!string.IsNullOrWhiteSpace(previousLogoKey) &&
+            !string.Equals(previousLogoKey, objectKey, StringComparison.Ordinal))
+        {
+            try
+            {
+                await _logoStore.DeleteAsync(previousLogoKey, ct);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Falha ao remover logotipo anterior {PreviousLogoKey} no S3.", previousLogoKey);
+            }
+        }
 
         _logger.LogInformation("Logotipo atualizado para o perfil de emissor do usuário {UserId}", userId);
 

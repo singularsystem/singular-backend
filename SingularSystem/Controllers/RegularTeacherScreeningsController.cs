@@ -70,6 +70,11 @@ namespace SingularSystem.Controllers
                 return query;
             }
 
+            if (!isAdmin)
+            {
+                query = query.Where(s => s.Student != null && (s.Student.TenantId == null || s.Student.TenantId == ""));
+            }
+
             if (!string.IsNullOrWhiteSpace(searchTerm))
             {
                 var term = searchTerm.Trim().ToLower();
@@ -147,14 +152,29 @@ namespace SingularSystem.Controllers
 
             try
             {
-                var studentExists = await _appDbContext.Students.AnyAsync(x => x.ID == model.StudentID);
+                var currentUser = await _userManager.FindByIdAsync(CurrentUserId);
+                if (currentUser == null) return Unauthorized();
+                var roles = await _userManager.GetRolesAsync(currentUser);
 
-                if (!studentExists)
+                var student = await _appDbContext.Students.IgnoreQueryFilters()
+                    .Include(s => s.School)
+                    .FirstOrDefaultAsync(x => x.ID == model.StudentID);
+
+                if (student == null)
                 {
                     return NotFound(new ApiResponse<object>
                     {
                         Success = false,
                         Message = "Aluno não encontrado"
+                    });
+                }
+
+                if (!HasStudentAccess(currentUser, student, roles))
+                {
+                    return StatusCode(403, new ApiResponse<object>
+                    {
+                        Success = false,
+                        Message = "Sem permissão para criar triagem para este aluno."
                     });
                 }
 
@@ -384,6 +404,7 @@ namespace SingularSystem.Controllers
                     .CountAsync();
 
                 var screenings = await query.OrderByDescending(f => f.CreatedAt)
+                                            .Take(500)
                                             .ToListAsync();
 
                 if (screenings == null || screenings.Count == 0)
@@ -463,7 +484,7 @@ namespace SingularSystem.Controllers
 
                 var roles = await _userManager.GetRolesAsync(user);
 
-                if (screening.Student != null && !HasStudentAccess(user, screening.Student, roles))
+                if (!roles.Contains("Admin") && (screening.Student == null || !HasStudentAccess(user, screening.Student, roles)))
                 {
                     return Forbid();
                 }
@@ -515,7 +536,10 @@ namespace SingularSystem.Controllers
 
             try
             {
-                var screening = await _appDbContext.RegularTeacherScreenings.FirstOrDefaultAsync(s => s.ID == model.ID);
+                var screening = await _appDbContext.RegularTeacherScreenings.IgnoreQueryFilters()
+                    .Include(s => s.Student).ThenInclude(st => st!.School)
+                    .Include(s => s.RegularTeacherEvaluationDocument)
+                    .FirstOrDefaultAsync(s => s.ID == model.ID);
 
                 if (screening == null)
                 {
@@ -531,12 +555,38 @@ namespace SingularSystem.Controllers
                     });
                 }
 
-                if (User.IsInRole("Teacher") && !string.Equals(screening.UserID, CurrentUserId, StringComparison.Ordinal))
+                var currentUser = await _userManager.FindByIdAsync(CurrentUserId);
+                if (currentUser == null) return Unauthorized();
+                var roles = await _userManager.GetRolesAsync(currentUser);
+                var isAdmin = roles.Contains("Admin");
+
+                if (!isAdmin && (screening.Student == null || !HasStudentAccess(currentUser, screening.Student, roles)))
                 {
                     return StatusCode(403, new ApiResponse<object>
                     {
                         Success = false,
                         Message = "Sem permissão para atualizar esta triagem."
+                    });
+                }
+
+                if (!isAdmin && !string.Equals(screening.UserID, CurrentUserId, StringComparison.Ordinal))
+                {
+                    return StatusCode(403, new ApiResponse<object>
+                    {
+                        Success = false,
+                        Message = "Sem permissão para atualizar esta triagem."
+                    });
+                }
+
+                var linkedDoc = screening.RegularTeacherEvaluationDocument
+                    ?? await _appDbContext.RegularTeacherEvaluationDocuments.IgnoreQueryFilters()
+                        .FirstOrDefaultAsync(d => d.RegularTeacherScreeningID == screening.ID);
+                if (DocumentImmutabilityPolicy.IsImmutable(linkedDoc))
+                {
+                    return Conflict(new ApiResponse<object>
+                    {
+                        Success = false,
+                        Message = SingularSystem.Services.DocumentImmutabilityPolicy.ImmutableErrorMessage
                     });
                 }
 
@@ -613,7 +663,8 @@ namespace SingularSystem.Controllers
         {
             try
             {
-                var screening = await _appDbContext.RegularTeacherScreenings
+                var screening = await _appDbContext.RegularTeacherScreenings.IgnoreQueryFilters()
+                    .Include(s => s.Student).ThenInclude(st => st!.School)
                     .Include(s => s.RegularTeacherEvaluationDocument)
                     .FirstOrDefaultAsync(temp => temp.ID == id);
 
@@ -631,12 +682,38 @@ namespace SingularSystem.Controllers
                     });
                 }
 
-                if (User.IsInRole("Teacher") && !string.Equals(screening.UserID, CurrentUserId, StringComparison.Ordinal))
+                var currentUser = await _userManager.FindByIdAsync(CurrentUserId);
+                if (currentUser == null) return Unauthorized();
+                var roles = await _userManager.GetRolesAsync(currentUser);
+                var isAdmin = roles.Contains("Admin");
+
+                if (!isAdmin && (screening.Student == null || !HasStudentAccess(currentUser, screening.Student, roles)))
                 {
                     return StatusCode(403, new ApiResponse<object>
                     {
                         Success = false,
                         Message = "Sem permissão para excluir esta triagem."
+                    });
+                }
+
+                if (!isAdmin && !string.Equals(screening.UserID, CurrentUserId, StringComparison.Ordinal))
+                {
+                    return StatusCode(403, new ApiResponse<object>
+                    {
+                        Success = false,
+                        Message = "Sem permissão para excluir esta triagem."
+                    });
+                }
+
+                var linkedDoc = screening.RegularTeacherEvaluationDocument
+                    ?? await _appDbContext.RegularTeacherEvaluationDocuments.IgnoreQueryFilters()
+                        .FirstOrDefaultAsync(d => d.RegularTeacherScreeningID == id);
+                if (DocumentImmutabilityPolicy.IsImmutable(linkedDoc))
+                {
+                    return Conflict(new ApiResponse<object>
+                    {
+                        Success = false,
+                        Message = SingularSystem.Services.DocumentImmutabilityPolicy.ImmutableErrorMessage
                     });
                 }
 

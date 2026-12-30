@@ -385,8 +385,20 @@ namespace SingularSystem.Controllers.Integrations
         public async Task<IActionResult> GetEventPayload(
             Guid id,
             [FromQuery] bool reveal = false,
+            [FromQuery] string? reason = null,
             CancellationToken cancellationToken = default)
         {
+            var sanitizedReason = reason?.Trim();
+            if (reveal && (string.IsNullOrWhiteSpace(sanitizedReason) || sanitizedReason.Length < 10 || sanitizedReason.Length > 500))
+            {
+                return BadRequest(new ApiResponse<object>
+                {
+                    Success = false,
+                    ErrorCode = "REASON_REQUIRED",
+                    Message = "Justificativa obrigatória (10 a 500 caracteres) para revelar PII."
+                });
+            }
+
             var adminIdStr = User.FindFirstValue(ClaimTypes.NameIdentifier);
             var adminUserId = Guid.TryParse(adminIdStr, out var parsedAdmin) ? parsedAdmin : Guid.Empty;
             var sourceIp = HttpContext?.Connection?.RemoteIpAddress?.ToString();
@@ -405,6 +417,29 @@ namespace SingularSystem.Controllers.Integrations
                     Success = false,
                     Message = "Evento de auditoria não encontrado."
                 });
+            }
+
+            if (reveal)
+            {
+                var securityLogger = HttpContext?.RequestServices?.GetService<SingularSystem.Domain.Audit.ISecurityAuditLogger>();
+                if (securityLogger is not null)
+                {
+                    await securityLogger.LogAsync(new SingularSystem.Domain.Audit.SecurityAuditEntry(
+                        EventType: "CheckoutPiiReveal",
+                        Outcome: "Success",
+                        ActorUserId: adminIdStr,
+                        ActorRole: "Admin",
+                        TargetEntityType: "CheckoutAuditEvent",
+                        TargetEntityId: id.ToString(),
+                        HttpMethod: HttpContext?.Request.Method,
+                        Path: HttpContext?.Request.Path.Value,
+                        StatusCode: StatusCodes.Status200OK,
+                        IpAddress: sourceIp,
+                        UserAgent: HttpContext?.Request.Headers.UserAgent.ToString(),
+                        CorrelationId: HttpContext?.TraceIdentifier,
+                        DetailsJson: JsonSerializer.Serialize(new { reason = LogSanitizer.Sanitize(sanitizedReason) })),
+                        cancellationToken);
+                }
             }
 
             return Ok(new ApiResponse<CheckoutPayloadResponseDto>
@@ -908,6 +943,7 @@ namespace SingularSystem.Controllers.Integrations
         /// e reprocessa a compra bloqueada de origem e demais pendentes do mesmo Hash_CPF (Req 9.1–9.10, 9.13).
         /// </summary>
         [HttpPost("/api/v1/admin/checkout/block-releases")]
+        [AdminAudited("CreateBlockRelease")]
         public async Task<IActionResult> CreateBlockRelease(
             [FromBody] CreateBlockReleaseRequest? request,
             CancellationToken cancellationToken = default)
@@ -1164,6 +1200,7 @@ namespace SingularSystem.Controllers.Integrations
         /// Idempotente: se já marcada como devolvida, preserva data e ator originais.
         /// </summary>
         [HttpPost("/api/v1/admin/checkout/blocked-purchases/{externalOrderId}/mark-refunded")]
+        [AdminAudited("MarkBlockedPurchaseRefunded")]
         public async Task<IActionResult> MarkBlockedPurchaseRefunded(
             string externalOrderId,
             CancellationToken cancellationToken = default)

@@ -1,6 +1,7 @@
 ﻿using Amazon.S3;
 using Amazon.S3.Model;
 using Amazon.S3.Transfer;
+using SingularSystem.Domain.Storage;
 using SingularSystem.DTOs.Attachments;
 using SingularSystem.DTOs.Files;
 using SingularSystem.Interfaces;
@@ -24,9 +25,15 @@ namespace SingularSystem.Controllers
         private readonly string _secretKey;
         private readonly string _bucketName;
         private readonly IConfiguration _configuration;
+        private readonly IFileContentInspector _fileContentInspector;
 
 
-        public FilesController(AppDbContext appDbContext, ILogger<FilesController> logger, IFileStorageService fileStorageService, IConfiguration configuration)
+        public FilesController(
+            AppDbContext appDbContext,
+            ILogger<FilesController> logger,
+            IFileStorageService fileStorageService,
+            IConfiguration configuration,
+            IFileContentInspector? fileContentInspector = null)
         {
             _appDbContext = appDbContext;
             _logger = logger;
@@ -35,7 +42,7 @@ namespace SingularSystem.Controllers
             _secretKey = configuration["S3BucketSecretKey"]!;
             _bucketName = configuration["S3BucketName"]!;
             _configuration = configuration;
-
+            _fileContentInspector = fileContentInspector ?? new MagicByteFileContentInspector();
         }
 
         internal const long MaxUploadFileSizeBytes = 10 * 1024 * 1024;
@@ -155,7 +162,7 @@ namespace SingularSystem.Controllers
             return (null, student);
         }
 
-        private string GeneratePreSignedURL(string bucketName, string key, double durationMinutes = 5)
+        private string GeneratePreSignedURL(string bucketName, string key, double durationMinutes = 5, string? downloadFileName = null)
         {
             using var s3Client = S3ClientFactory.CreateClient(_configuration);
 
@@ -163,11 +170,34 @@ namespace SingularSystem.Controllers
             {
                 BucketName = bucketName,
                 Key = key,
-                Expires = DateTime.UtcNow.AddMinutes(durationMinutes)
+                Expires = DateTime.UtcNow.AddMinutes(durationMinutes),
+                ResponseHeaderOverrides = new ResponseHeaderOverrides
+                {
+                    ContentDisposition = $"attachment; filename=\"{SanitizeDisplayFileName(downloadFileName ?? key)}\""
+                }
             };
 
             string url = s3Client.GetPreSignedURL(request);
             return url;
+        }
+
+        private async Task CleanupUploadedS3ObjectsAsync(IAmazonS3 s3Client, IEnumerable<string> keys)
+        {
+            foreach (var key in keys)
+            {
+                try
+                {
+                    await s3Client.DeleteObjectAsync(new DeleteObjectRequest
+                    {
+                        BucketName = _bucketName,
+                        Key = key
+                    });
+                }
+                catch (Exception cleanupEx)
+                {
+                    _logger.LogWarning(cleanupEx, "Falha ao limpar objeto órfão no S3 Key={Key}.", key);
+                }
+            }
         }
 
         [Authorize(Policy = "AdminOrSecretary")]
@@ -207,6 +237,19 @@ namespace SingularSystem.Controllers
                         });
                     }
 
+                    using (var inspectStream = file.OpenReadStream())
+                    {
+                        var contentCheck = _fileContentInspector.Inspect(inspectStream, validation.SafeExtension);
+                        if (!contentCheck.IsValid)
+                        {
+                            return BadRequest(new ApiResponse<object>
+                            {
+                                Message = contentCheck.ErrorMessage ?? "Conteúdo real do arquivo inválido.",
+                                Success = false
+                            });
+                        }
+                    }
+
                     validatedFiles.Add((file, validation.SafeFileName, validation.SafeExtension));
                 }
 
@@ -214,37 +257,52 @@ namespace SingularSystem.Controllers
                 var disablePayloadSigning = S3ClientFactory.IsCustomServiceUrl(_configuration);
 
                 var attachments = new List<Models.Entities.Attachment>();
+                var uploadedKeys = new List<string>();
 
-                foreach (var item in validatedFiles)
+                try
                 {
-                    var fileKey = BuildSafeS3Key(null, item.SafeExtension);
-
-                    using var stream = item.File.OpenReadStream();
-                    await s3Client.PutObjectAsync(new PutObjectRequest
+                    foreach (var item in validatedFiles)
                     {
-                        BucketName = _bucketName,
-                        Key = fileKey,
-                        InputStream = stream,
-                        ContentType = item.File.ContentType.Trim(),
-                        DisablePayloadSigning = disablePayloadSigning
-                    });
+                        var fileKey = BuildSafeS3Key(null, item.SafeExtension);
 
-                    var fileUrl = $"https://{_bucketName}.s3.amazonaws.com/{fileKey}";
+                        using var stream = item.File.OpenReadStream();
+                        var putRequest = new PutObjectRequest
+                        {
+                            BucketName = _bucketName,
+                            Key = fileKey,
+                            InputStream = stream,
+                            ContentType = item.File.ContentType.Trim(),
+                            DisablePayloadSigning = disablePayloadSigning
+                        };
+                        if (!disablePayloadSigning)
+                        {
+                            putRequest.ServerSideEncryptionMethod = ServerSideEncryptionMethod.AES256;
+                        }
+                        await s3Client.PutObjectAsync(putRequest);
+                        uploadedKeys.Add(fileKey);
 
-                    attachments.Add(new Models.Entities.Attachment
+                        var fileUrl = $"https://{_bucketName}.s3.amazonaws.com/{fileKey}";
+
+                        attachments.Add(new Models.Entities.Attachment
+                        {
+                            StudentID = model.StudentID,
+                            FileName = item.SafeFileName,
+                            S3Key = fileKey,
+                            S3Bucket = _bucketName,
+                            Url = fileUrl
+                        });
+                    }
+
+                    if (attachments.Count > 0)
                     {
-                        StudentID = model.StudentID,
-                        FileName = item.SafeFileName,
-                        S3Key = fileKey,
-                        S3Bucket = _bucketName,
-                        Url = fileUrl
-                    });
+                        _appDbContext.Attachments.AddRange(attachments);
+                        await _appDbContext.SaveChangesAsync();
+                    }
                 }
-
-                if (attachments.Count > 0)
+                catch
                 {
-                    _appDbContext.Attachments.AddRange(attachments);
-                    await _appDbContext.SaveChangesAsync();
+                    await CleanupUploadedS3ObjectsAsync(s3Client, uploadedKeys);
+                    throw;
                 }
 
                 return StatusCode(201, new ApiResponse<object>
@@ -301,6 +359,19 @@ namespace SingularSystem.Controllers
                         });
                     }
 
+                    using (var inspectStream = file.OpenReadStream())
+                    {
+                        var contentCheck = _fileContentInspector.Inspect(inspectStream, validation.SafeExtension);
+                        if (!contentCheck.IsValid)
+                        {
+                            return BadRequest(new ApiResponse<object>
+                            {
+                                Message = contentCheck.ErrorMessage ?? "Conteúdo real do arquivo inválido.",
+                                Success = false
+                            });
+                        }
+                    }
+
                     validatedFiles.Add((file, validation.SafeFileName, validation.SafeExtension));
                 }
 
@@ -308,37 +379,52 @@ namespace SingularSystem.Controllers
                 var disablePayloadSigning = S3ClientFactory.IsCustomServiceUrl(_configuration);
 
                 var attachments = new List<Models.Entities.Attachment>();
+                var uploadedKeys = new List<string>();
 
-                foreach (var item in validatedFiles)
+                try
                 {
-                    var fileKey = BuildSafeS3Key(model.StudentID, item.SafeExtension);
-
-                    using var stream = item.File.OpenReadStream();
-                    await s3Client.PutObjectAsync(new PutObjectRequest
+                    foreach (var item in validatedFiles)
                     {
-                        BucketName = _bucketName,
-                        Key = fileKey,
-                        InputStream = stream,
-                        ContentType = item.File.ContentType.Trim(),
-                        DisablePayloadSigning = disablePayloadSigning
-                    });
+                        var fileKey = BuildSafeS3Key(model.StudentID, item.SafeExtension);
 
-                    var fileUrl = $"https://{_bucketName}.s3.amazonaws.com/{fileKey}";
+                        using var stream = item.File.OpenReadStream();
+                        var putRequest = new PutObjectRequest
+                        {
+                            BucketName = _bucketName,
+                            Key = fileKey,
+                            InputStream = stream,
+                            ContentType = item.File.ContentType.Trim(),
+                            DisablePayloadSigning = disablePayloadSigning
+                        };
+                        if (!disablePayloadSigning)
+                        {
+                            putRequest.ServerSideEncryptionMethod = ServerSideEncryptionMethod.AES256;
+                        }
+                        await s3Client.PutObjectAsync(putRequest);
+                        uploadedKeys.Add(fileKey);
 
-                    attachments.Add(new Models.Entities.Attachment
+                        var fileUrl = $"https://{_bucketName}.s3.amazonaws.com/{fileKey}";
+
+                        attachments.Add(new Models.Entities.Attachment
+                        {
+                            StudentID = model.StudentID,
+                            FileName = item.SafeFileName,
+                            S3Key = fileKey,
+                            S3Bucket = _bucketName,
+                            Url = fileUrl
+                        });
+                    }
+
+                    if (attachments.Count > 0)
                     {
-                        StudentID = model.StudentID,
-                        FileName = item.SafeFileName,
-                        S3Key = fileKey,
-                        S3Bucket = _bucketName,
-                        Url = fileUrl
-                    });
+                        _appDbContext.Attachments.AddRange(attachments);
+                        await _appDbContext.SaveChangesAsync();
+                    }
                 }
-
-                if (attachments.Count > 0)
+                catch
                 {
-                    _appDbContext.Attachments.AddRange(attachments);
-                    await _appDbContext.SaveChangesAsync();
+                    await CleanupUploadedS3ObjectsAsync(s3Client, uploadedKeys);
+                    throw;
                 }
 
                 return StatusCode(201, new ApiResponse<object>
@@ -438,7 +524,7 @@ namespace SingularSystem.Controllers
 
                 foreach (var file in files)
                 {
-                    var url = GeneratePreSignedURL(file.S3Bucket, file.S3Key);
+                    var url = GeneratePreSignedURL(file.S3Bucket, file.S3Key, downloadFileName: file.FileName);
                     var fileToReturn = new AttachmentResponse()
                     {
                         ID = file.ID,

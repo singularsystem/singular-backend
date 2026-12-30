@@ -8,11 +8,13 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using SingularSystem.Configuration;
 using SingularSystem.Controllers;
 using SingularSystem.Domain.Plans;
 using SingularSystem.Domain.Plans.Enums;
+using SingularSystem.Domain.Tenancy;
 using SingularSystem.Interfaces;
 using SingularSystem.Models;
 using SingularSystem.Models.Entities;
@@ -76,6 +78,13 @@ namespace SingularSystem.Tests.AntiAbuse
 
             public Task<byte[]> GenerateBiopsychosocialTrackingPdf(string state, string city, string schoolID, string searchTerm, string status, string pendingProfessional, int? year, int? month)
                 => Task.FromResult(new byte[] { 0x25, 0x50, 0x44, 0x46 });
+        }
+
+        private sealed class FakeTenantContext(string tenantId, bool isPrivatePlan) : ITenantContext
+        {
+            public string? TenantId => tenantId;
+            public bool IsPrivatePlan => isPrivatePlan;
+            public PlanSubscription? Subscription => null;
         }
 
         private sealed class FailingConfirmQuotaDecorator : ITrialQuotaService
@@ -158,6 +167,9 @@ namespace SingularSystem.Tests.AntiAbuse
 
             var httpContext = new DefaultHttpContext
             {
+                RequestServices = new ServiceCollection()
+                    .AddSingleton<ITenantContext>(new FakeTenantContext(userId, createSubscription))
+                    .BuildServiceProvider(),
                 User = new ClaimsPrincipal(new ClaimsIdentity(new[]
                 {
                     new Claim(ClaimTypes.NameIdentifier, userId),

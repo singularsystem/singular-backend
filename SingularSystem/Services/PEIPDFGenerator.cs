@@ -472,7 +472,10 @@ namespace SingularSystem.Services
                                 var r = rows[i];
                                 var isEven = i % 2 == 0;
 
-                                var abilityText = !string.IsNullOrWhiteSpace(r.Question) ? r.Question : r.Key;
+                                var bnccCode = PEISuggestionPathResolver.FormatBnccCode(r.Key);
+                                var abilityText = !string.IsNullOrWhiteSpace(r.Question)
+                                    ? (bnccCode != null ? $"BNCC {bnccCode} — {r.Question}" : r.Question)
+                                    : (bnccCode != null ? $"BNCC {bnccCode}" : r.Key);
 
                                 t.Cell().Element(c => BodyCell(c, isEven))
                                     .AlignCenter()
@@ -582,6 +585,28 @@ namespace SingularSystem.Services
             };
         }
 
+        private static readonly System.Text.RegularExpressions.Regex BnccRegex =
+            new(@"^(EF\d{2}[A-Z]{2}\d{2}|EM13[A-Z]{2,3}\d{2,3})$", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
+
+        private static readonly Dictionary<string, string> LegacyLp1BnccMap = new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["lp1_leitura_1"] = "EF01LP16",
+            ["lp1_escrita_1"] = "EF01LP02",
+            ["lp1_analise_1"] = "EF01LP07",
+            ["lp1_oralidade_1"] = "EF15LP09",
+            ["lp1_vida_cotidiana_1"] = "EF01LP17",
+            ["lp1_artistico_literario_1"] = "EF01LP25",
+        };
+
+        public static string? FormatBnccCode(string? key)
+        {
+            if (string.IsNullOrWhiteSpace(key)) return null;
+            var trimmed = key.Trim();
+            if (LegacyLp1BnccMap.TryGetValue(trimmed, out var mapped)) return mapped;
+            if (BnccRegex.IsMatch(trimmed)) return trimmed.ToUpperInvariant();
+            return null;
+        }
+
         private static string ResolveSerieFile(Serie serie)
         {
             return serie switch
@@ -596,6 +621,9 @@ namespace SingularSystem.Services
                 Serie.SeventhYear => "7ano.json",
                 Serie.EighthYear => "8ano.json",
                 Serie.NinthYear => "9ano.json",
+                Serie.FirstYearHighSchool => "1em.json",
+                Serie.SecondYearHighSchool => "2em.json",
+                Serie.ThirdYearHighSchool => "3em.json",
                 _ => throw new ArgumentOutOfRangeException(nameof(serie), serie, "Série não mapeada")
             };
         }

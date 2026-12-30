@@ -1,0 +1,27 @@
+{
+  "subject": "História",
+  "serie": "3º Ano - Ensino Médio",
+  "questions": [
+    {
+      "id": "EM13CHS502",
+      "tipo": "Conflitos e Direitos Humanos",
+      "pergunta": "Analisa situações da história contemporânea relacionadas a conflitos, democracia e direitos humanos?",
+      "sugestaoNao": "Usar resumos em tópicos com linha do tempo dos principais eventos do século XX e XXI.",
+      "sugestaoSimComMediacao": "Guiar leitura de documentos históricos curtos focando na ideia central."
+    },
+    {
+      "id": "EM13CHS603",
+      "tipo": "Estado e Participação",
+      "pergunta": "Analisa a formação e atuação do Estado democrático e formas de participação cidadã?",
+      "sugestaoNao": "Apresentar esquema visual dos três poderes e exemplos práticos da vida comunitária.",
+      "sugestaoSimComMediacao": "Debater cenários cotidianos de cidadania com perguntas estruturadas."
+    },
+    {
+      "id": "EM13CHS106",
+      "tipo": "Tecnologia e Sociedade",
+      "pergunta": "Analisa o papel das tecnologias digitais e midiáticas nas transformações culturais contemporâneas?",
+      "sugestaoNao": "Comparar meios de comunicação antigos e atuais destacando rapidez e alcance da informação.",
+      "sugestaoSimComMediacao": "Discutir impactos positivos e desafios da tecnologia no trabalho e nos estudos."
+    }
+  ]
+}

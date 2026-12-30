@@ -1,0 +1,27 @@
+{
+  "subject": "Ciências",
+  "serie": "1º Ano - Ensino Médio",
+  "questions": [
+    {
+      "id": "EM13CNT101",
+      "tipo": "Matéria e Energia",
+      "pergunta": "Analisa e representa transformações e conservações em sistemas que envolvem matéria, energia e ambiente?",
+      "sugestaoNao": "Utilizar esquemas visuais de entrada e saída de energia (ex.: usinas, eletrodomésticos, cadeias alimentares).",
+      "sugestaoSimComMediacao": "Guiar a identificação das formas de energia envolvidas com exemplos do cotidiano."
+    },
+    {
+      "id": "EM13CNT202",
+      "tipo": "Vida e Evolução",
+      "pergunta": "Analisa as diversas formas de manifestação da vida em diferentes níveis de organização celular e ecológica?",
+      "sugestaoNao": "Trabalhar modelos visuais simplificados (célula, tecido, órgão, organismo, ecossistema) em cartões ordenáveis.",
+      "sugestaoSimComMediacao": "Conectar os níveis de organização a exemplos práticos de saúde e natureza."
+    },
+    {
+      "id": "EM13CNT204",
+      "tipo": "Física — Movimento e Forças",
+      "pergunta": "Elabora explicações e previsões sobre movimentos de objetos considerando força, massa e aceleração?",
+      "sugestaoNao": "Usar experimentos demonstrativos simples e vídeos curtos antes de apresentar fórmulas.",
+      "sugestaoSimComMediacao": "Fornecer tabela de unidades e passos guiados para resolver situações-problema."
+    }
+  ]
+}

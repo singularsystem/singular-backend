@@ -17,6 +17,7 @@ namespace SingularSystem.Controllers
 {
     [Authorize]
     [NoSecretary]
+    [PlanFeatureAuthorize("Empresa", "Publico")]
     [Route("api/v1/mchat-questionnaires")]
     [ApiController]
     public class MCHATQuestionnairesController : BaseController
@@ -50,9 +51,11 @@ namespace SingularSystem.Controllers
 
             try
             {
-                var studentExists = await _appDbContext.Students.AnyAsync(x => x.ID == model.StudentID);
+                var student = await _appDbContext.Students.AsNoTracking()
+                    .Include(s => s.School)
+                    .FirstOrDefaultAsync(x => x.ID == model.StudentID);
 
-                if (!studentExists)
+                if (student == null)
                 {
                     return NotFound(new ApiResponse<object>
                     {
@@ -61,7 +64,47 @@ namespace SingularSystem.Controllers
                     });
                 }
 
+                var currentUser = await _userManager.FindByIdAsync(CurrentUserId);
+                if (currentUser == null) return Unauthorized();
+                var roles = await _userManager.GetRolesAsync(currentUser);
+                if (!HasStudentAccess(currentUser, student, roles))
+                {
+                    return StatusCode(StatusCodes.Status403Forbidden, DocumentAccessDenied.Body());
+                }
+
                 var questionnaire = MCHATQuestionnaireMapper.ToEntity(model, CurrentUserId);
+                var psychopedagogueReport = await _appDbContext.PsychopedagogueReports
+                                            .Include(r => r.Student)
+                                            .Include(r => r.CognitiveAssessment)
+                                            .Include(r => r.CARSQuestionnaire)
+                                            .Include(r => r.PsychopedagogueQuestionnaire)
+                                            .FirstOrDefaultAsync(r => r.ID == questionnaire.PsychopedagogueReportID);
+
+                if (psychopedagogueReport == null)
+                {
+                    return NotFound(new ApiResponse<object>()
+                    {
+                        Success = false,
+                        Message = $"Relatório com ID {questionnaire.PsychopedagogueReportID} não encontrado"
+                    });
+                }
+
+                if (psychopedagogueReport.StudentID != model.StudentID)
+                {
+                    return StatusCode(StatusCodes.Status403Forbidden, DocumentAccessDenied.Body());
+                }
+
+                var parentRootReport = await _appDbContext.Reports.AsNoTracking()
+                    .FirstOrDefaultAsync(r => r.PsychopedagogueReportID == psychopedagogueReport.ID);
+                if (DocumentImmutabilityPolicy.IsImmutable(parentRootReport))
+                {
+                    return Conflict(new ApiResponse<object>
+                    {
+                        Success = false,
+                        Message = SingularSystem.Services.DocumentImmutabilityPolicy.ImmutableErrorMessage
+                    });
+                }
+
                 await _appDbContext.MCHATQuestionnaires.AddAsync(questionnaire);
 
                 await _appDbContext.Logs.AddAsync(new Log
@@ -75,23 +118,6 @@ namespace SingularSystem.Controllers
                     Details = "",
                     Action = "Create"
                 });
-
-                var psychopedagogueReport = await _appDbContext.PsychopedagogueReports
-                                            .Include(r => r.Student)
-                                            .Include(r => r.CognitiveAssessment)
-                                            .Include(r => r.CARSQuestionnaire)
-                                            .Include(r => r.PsychopedagogueQuestionnaire)
-                                            .FirstOrDefaultAsync(r => r.ID == questionnaire.PsychopedagogueReportID);
-
-
-                if (psychopedagogueReport == null)
-                {
-                    return NotFound(new ApiResponse<object>()
-                    {
-                        Success = false,
-                        Message = $"Relatório com ID {questionnaire.PsychopedagogueReportID} não encontrado"
-                    });
-                }
 
                 bool hasCognitive = psychopedagogueReport.CognitiveAssessment != null;
                 if (psychopedagogueReport.Student != null)
@@ -163,6 +189,7 @@ namespace SingularSystem.Controllers
         #endregion
 
         #region GET
+        [Authorize(Policy = "ClinicalReadAccess")]
         [HttpGet]
         public async Task<IActionResult> GetMCHATQuestionnaires([FromQuery] int page = 1, [FromQuery] int pageSize = 10, [FromQuery] string searchTerm = "")
         {
@@ -173,21 +200,6 @@ namespace SingularSystem.Controllers
                 page = Math.Max(page, 1);
                 var skip = (page - 1) * pageSize;
 
-                var query = _appDbContext.MCHATQuestionnaires.IgnoreQueryFilters()
-                                         .Include(s => s.Student)
-                                         .Include(s => s.Student!.School)
-                                         .Include(r => r.PsychopedagogueReport)
-                                         .Include(u => u.User)
-                                         .AsNoTracking()
-                                         .WhereStudentInTenant(TenantContext);
-
-                if (!string.IsNullOrWhiteSpace(searchTerm))
-                {
-                    var term = searchTerm.Trim().ToLower();
-                    query = query.Where(s => s.Student != null &&
-                        s.Student.FullName.ToLower().Contains(term));
-                }
-
                 var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
                 if (string.IsNullOrEmpty(userId)) return Unauthorized();
 
@@ -196,6 +208,21 @@ namespace SingularSystem.Controllers
 
                 var roles = await _userManager.GetRolesAsync(user);
                 var isAdmin = roles.Contains("Admin");
+
+                var query = _appDbContext.MCHATQuestionnaires.IgnoreQueryFilters()
+                                         .Include(s => s.Student)
+                                         .Include(s => s.Student!.School)
+                                         .Include(r => r.PsychopedagogueReport)
+                                         .Include(u => u.User)
+                                         .AsNoTracking()
+                                         .WhereStudentInTenant(TenantContext, isAdmin);
+
+                if (!string.IsNullOrWhiteSpace(searchTerm))
+                {
+                    var term = searchTerm.Trim().ToLower();
+                    query = query.Where(s => s.Student != null &&
+                        s.Student.FullName.ToLower().Contains(term));
+                }
 
                 if (TenantContext?.IsPrivatePlan != true && !isAdmin)
                 {
@@ -257,6 +284,7 @@ namespace SingularSystem.Controllers
             }
         }
 
+        [Authorize(Policy = "ClinicalReadAccess")]
         [HttpGet("{id}")]
         public async Task<IActionResult> GetMCHATQuestionnaire(Guid id)
         {
@@ -291,7 +319,7 @@ namespace SingularSystem.Controllers
 
                 var roles = await _userManager.GetRolesAsync(user);
 
-                if (questionnaire.Student != null && !HasStudentAccess(user, questionnaire.Student, roles))
+                if (!roles.Contains("Admin") && (questionnaire.Student == null || !HasStudentAccess(user, questionnaire.Student, roles)))
                 {
                     return Forbid();
                 }
@@ -332,7 +360,9 @@ namespace SingularSystem.Controllers
 
             try
             {
-                var questionnaire = await _appDbContext.MCHATQuestionnaires.FirstOrDefaultAsync(s => s.ID == model.ID);
+                var questionnaire = await _appDbContext.MCHATQuestionnaires
+                    .Include(s => s.Student).ThenInclude(st => st!.School)
+                    .FirstOrDefaultAsync(s => s.ID == model.ID);
 
                 if (questionnaire == null)
                 {
@@ -348,9 +378,30 @@ namespace SingularSystem.Controllers
                     });
                 }
 
-                if (User.IsInRole("Psychopedagogue") && !string.Equals(questionnaire.UserID, CurrentUserId, StringComparison.Ordinal))
+                var currentUser = await _userManager.FindByIdAsync(CurrentUserId);
+                if (currentUser == null) return Unauthorized();
+                var roles = await _userManager.GetRolesAsync(currentUser);
+                var isAdmin = roles.Contains("Admin");
+
+                if (!isAdmin && (questionnaire.Student == null || !HasStudentAccess(currentUser, questionnaire.Student, roles)))
+                {
+                    return StatusCode(StatusCodes.Status403Forbidden, DocumentAccessDenied.Body());
+                }
+
+                if (!isAdmin && !string.Equals(questionnaire.UserID, CurrentUserId, StringComparison.Ordinal))
                 {
                     return Forbid();
+                }
+
+                var parentRootReport = await _appDbContext.Reports.AsNoTracking()
+                    .FirstOrDefaultAsync(r => r.PsychopedagogueReportID == questionnaire.PsychopedagogueReportID);
+                if (DocumentImmutabilityPolicy.IsImmutable(parentRootReport))
+                {
+                    return Conflict(new ApiResponse<object>
+                    {
+                        Success = false,
+                        Message = SingularSystem.Services.DocumentImmutabilityPolicy.ImmutableErrorMessage
+                    });
                 }
 
                 MCHATQuestionnaireMapper.UpdateEntity(questionnaire, model);
@@ -400,7 +451,9 @@ namespace SingularSystem.Controllers
         {
             try
             {
-                var questionnaire = await _appDbContext.MCHATQuestionnaires.FirstOrDefaultAsync(temp => temp.ID == id);
+                var questionnaire = await _appDbContext.MCHATQuestionnaires
+                    .Include(s => s.Student).ThenInclude(st => st!.School)
+                    .FirstOrDefaultAsync(temp => temp.ID == id);
 
                 if (questionnaire == null)
                 {
@@ -416,9 +469,30 @@ namespace SingularSystem.Controllers
                     });
                 }
 
-                if (User.IsInRole("Psychopedagogue") && !string.Equals(questionnaire.UserID, CurrentUserId, StringComparison.Ordinal))
+                var currentUser = await _userManager.FindByIdAsync(CurrentUserId);
+                if (currentUser == null) return Unauthorized();
+                var roles = await _userManager.GetRolesAsync(currentUser);
+                var isAdmin = roles.Contains("Admin");
+
+                if (!isAdmin && (questionnaire.Student == null || !HasStudentAccess(currentUser, questionnaire.Student, roles)))
+                {
+                    return StatusCode(StatusCodes.Status403Forbidden, DocumentAccessDenied.Body());
+                }
+
+                if (!isAdmin && !string.Equals(questionnaire.UserID, CurrentUserId, StringComparison.Ordinal))
                 {
                     return Forbid();
+                }
+
+                var parentRootReport = await _appDbContext.Reports.AsNoTracking()
+                    .FirstOrDefaultAsync(r => r.PsychopedagogueReportID == questionnaire.PsychopedagogueReportID);
+                if (DocumentImmutabilityPolicy.IsImmutable(parentRootReport))
+                {
+                    return Conflict(new ApiResponse<object>
+                    {
+                        Success = false,
+                        Message = SingularSystem.Services.DocumentImmutabilityPolicy.ImmutableErrorMessage
+                    });
                 }
 
                 _appDbContext.MCHATQuestionnaires.Remove(questionnaire);

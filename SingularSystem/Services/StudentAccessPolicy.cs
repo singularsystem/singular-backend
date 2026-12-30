@@ -18,6 +18,9 @@ namespace SingularSystem.Services
             if (tenant?.IsPrivatePlan == true)
                 return !string.IsNullOrEmpty(student.TenantId) && student.TenantId == tenant.TenantId;
 
+            if (!string.IsNullOrEmpty(student.TenantId))
+                return false;
+
             bool SameMunicipality() =>
                 (Helpers.CityMatches(student.City, user.City) && Helpers.StateMatches(student.State, user.State)) ||
                 (student.School != null && Helpers.CityMatches(student.School.City, user.City)

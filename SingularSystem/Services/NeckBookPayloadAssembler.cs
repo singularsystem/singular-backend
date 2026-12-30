@@ -326,11 +326,11 @@ namespace SingularSystem.Services
 
             return new StudentProfile
             {
-                StudentName = NullIfWhiteSpace(student.FullName),
-                Cpf = NullIfWhiteSpace(student.CPF),
-                ParentName = NullIfWhiteSpace(student.NameOfPersonResponsible),
+                StudentName = ExtractFirstName(student.FullName),
+                Cpf = null,
+                ParentName = null,
                 TeacherName = NullIfWhiteSpace(effectiveTeacher?.FullName),
-                Address = NullIfWhiteSpace(student.Address),
+                Address = null,
                 SchoolName = schoolName,
                 Serie = serieDisplay,
                 DiagnosticoPrincipal = disabilityDisplay,
@@ -343,6 +343,18 @@ namespace SingularSystem.Services
                 CarsScore = carsScore,
                 SnapIv = snapIvScore
             };
+        }
+
+        private static string? ExtractFirstName(string? fullName)
+        {
+            var trimmed = NullIfWhiteSpace(fullName);
+            if (trimmed is null)
+            {
+                return null;
+            }
+
+            var separatorIndex = trimmed.IndexOfAny(new[] { ' ', '\t', '\r', '\n' });
+            return separatorIndex > 0 ? trimmed[..separatorIndex] : trimmed;
         }
 
         /// <summary>

@@ -1,0 +1,27 @@
+{
+  "subject": "Ciências",
+  "serie": "2º Ano - Ensino Médio",
+  "questions": [
+    {
+      "id": "EM13CNT104",
+      "tipo": "Química — Substâncias e Reações",
+      "pergunta": "Avalia os benefícios e riscos à saúde e ao ambiente relacionados a materiais, substâncias e reações químicas?",
+      "sugestaoNao": "Analisar rótulos de produtos do dia a dia destacando símbolos de segurança e recomendações de uso.",
+      "sugestaoSimComMediacao": "Usar mapa conceitual ligando substância, propriedade e impacto ambiental."
+    },
+    {
+      "id": "EM13CNT205",
+      "tipo": "Biologia — Genética e Saúde",
+      "pergunta": "Interpreta resultados e realiza previsões sobre hereditariedade, saúde e biotecnologia?",
+      "sugestaoNao": "Trabalhar herança genética com quadros visuais coloridos e vocabulário explicado previamente.",
+      "sugestaoSimComMediacao": "Relacionar temas como vacinas e genética a reportagens curtas e perguntas guiadas."
+    },
+    {
+      "id": "EM13CNT107",
+      "tipo": "Física — Ondas e Eletricidade",
+      "pergunta": "Realiza previsões qualitativas sobre circuitos elétricos, som, luz e radiações no cotidiano?",
+      "sugestaoNao": "Explorar exemplos concretos (lâmpadas, fones, consumo elétrico) com diagramas simplificados.",
+      "sugestaoSimComMediacao": "Apoiar leitura de potência/kWh com tabela de consulta e situações reais."
+    }
+  ]
+}

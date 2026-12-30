@@ -13,6 +13,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using System.Globalization;
 using System.Security.Claims;
+using System.Text.RegularExpressions;
 
 namespace SingularSystem.Controllers
 {
@@ -301,16 +302,18 @@ namespace SingularSystem.Controllers
         /// <c>400</c> quando o token é nulo/vazio/apenas espaços; caso contrário, a URL do documento
         /// assinado no envelope <see cref="ApiResponse{T}"/> (ramos completos em tasks 3.2–3.5).
         /// </returns>
+        private static readonly Regex DocumentTokenRegex = new(@"^[A-Za-z0-9_-]{8,128}$", RegexOptions.Compiled);
+
         [HttpGet("{documentToken}/signed-url")]
         public async Task<IActionResult> GetSignedUrl(string documentToken)
         {
-            // Req 1.5: token nulo/vazio/apenas espaços → 400 neutro, sem invocar o provedor.
-            if (string.IsNullOrWhiteSpace(documentToken))
+            // Req 1.5: token nulo/vazio/apenas espaços ou formato inválido → 400 neutro, sem invocar o provedor.
+            if (string.IsNullOrWhiteSpace(documentToken) || !DocumentTokenRegex.IsMatch(documentToken))
             {
                 return BadRequest(new ApiResponse<object>
                 {
                     Success = false,
-                    Message = "O identificador do documento é obrigatório."
+                    Message = "O identificador do documento é inválido."
                 });
             }
 
@@ -331,8 +334,18 @@ namespace SingularSystem.Controllers
                 //   As tasks 3.3/3.4 consomem este resultado para o fallback S3 próprio e o 404.
                 DocumentLookupResult? lookup = await FindDocumentByTokenAsync(documentToken);
 
+                // Fail-closed: nunca consultar o provedor externo para tokens que não pertencem a um documento local conhecido.
+                if (lookup is null)
+                {
+                    return NotFound(new ApiResponse<object>
+                    {
+                        Success = false,
+                        Message = "Documento não encontrado."
+                    });
+                }
+
                 var userId = User?.FindFirstValue(ClaimTypes.NameIdentifier);
-                if (userId != null && lookup is not null)
+                if (userId != null)
                 {
                     var userManager = HttpContext?.RequestServices?.GetService<UserManager<ApplicationUser>>();
                     var user = userManager != null ? await userManager.FindByIdAsync(userId) : null;

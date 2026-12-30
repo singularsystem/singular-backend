@@ -16,6 +16,7 @@ namespace SingularSystem.Controllers
 {
     [Authorize]
     [NoSecretary]
+    [PlanFeatureAuthorize("Empresa", "Publico")]
     [Route("api/v1/psychologist-questionnaires")]
     [ApiController]
     public class PsychologistQuestionnairesController : BaseController
@@ -49,9 +50,11 @@ namespace SingularSystem.Controllers
 
             try
             {
-                var studentExists = await _appDbContext.Students.AnyAsync(x => x.ID == model.StudentID);
+                var student = await _appDbContext.Students.AsNoTracking()
+                    .Include(s => s.School)
+                    .FirstOrDefaultAsync(x => x.ID == model.StudentID);
 
-                if (!studentExists)
+                if (student == null)
                 {
                     return NotFound(new ApiResponse<object>
                     {
@@ -60,21 +63,15 @@ namespace SingularSystem.Controllers
                     });
                 }
 
-                var questionnaire = PsychologistQuestionnaireMapper.ToEntity(model, CurrentUserId);
-                await _appDbContext.PsychologistQuestionnaires.AddAsync(questionnaire);
-
-                await _appDbContext.Logs.AddAsync(new Log
+                var currentUser = await _userManager.FindByIdAsync(CurrentUserId);
+                if (currentUser == null) return Unauthorized();
+                var roles = await _userManager.GetRolesAsync(currentUser);
+                if (!HasStudentAccess(currentUser, student, roles))
                 {
-                    LogLevel = Models.Enums.LogLevel.Info.ToString(),
-                    Message = $"Questionário criado com sucesso com ID {questionnaire.ID}",
-                    Source = nameof(PsychologistQuestionnairesController),
-                    UserID = CurrentUserGuid,
-                    EntityType = nameof(PsychologistQuestionnaire),
-                    EntityID = questionnaire.ID,
-                    Details = "",
-                    Action = "Create"
-                });
+                    return StatusCode(StatusCodes.Status403Forbidden, DocumentAccessDenied.Body());
+                }
 
+                var questionnaire = PsychologistQuestionnaireMapper.ToEntity(model, CurrentUserId);
                 var psychologistReport = await _appDbContext.PsychologistReports
                                         .Include(p => p.Student)
                                         .Include(p => p.AdaptiveBehaviorScaleDI)
@@ -89,6 +86,36 @@ namespace SingularSystem.Controllers
                         Message = $"Relatório com ID {questionnaire.PsychologistReportID} não encontrado"
                     });
                 }
+
+                if (psychologistReport.StudentID != model.StudentID)
+                {
+                    return StatusCode(StatusCodes.Status403Forbidden, DocumentAccessDenied.Body());
+                }
+
+                var parentRootReport = await _appDbContext.Reports.AsNoTracking()
+                    .FirstOrDefaultAsync(r => r.PsychologistReportID == psychologistReport.ID);
+                if (DocumentImmutabilityPolicy.IsImmutable(parentRootReport))
+                {
+                    return Conflict(new ApiResponse<object>
+                    {
+                        Success = false,
+                        Message = SingularSystem.Services.DocumentImmutabilityPolicy.ImmutableErrorMessage
+                    });
+                }
+
+                await _appDbContext.PsychologistQuestionnaires.AddAsync(questionnaire);
+
+                await _appDbContext.Logs.AddAsync(new Log
+                {
+                    LogLevel = Models.Enums.LogLevel.Info.ToString(),
+                    Message = $"Questionário criado com sucesso com ID {questionnaire.ID}",
+                    Source = nameof(PsychologistQuestionnairesController),
+                    UserID = CurrentUserGuid,
+                    EntityType = nameof(PsychologistQuestionnaire),
+                    EntityID = questionnaire.ID,
+                    Details = "",
+                    Action = "Create"
+                });
 
                 bool hasAdaptiveScale = psychologistReport.AdaptiveBehaviorScaleDI != null;
                 if (psychologistReport.Student != null)
@@ -159,6 +186,7 @@ namespace SingularSystem.Controllers
         #endregion
 
         #region GET
+        [Authorize(Policy = "ClinicalReadAccess")]
         [HttpGet]
         public async Task<IActionResult> GetPsychologistQuestionnaires([FromQuery] int page = 1, [FromQuery] int pageSize = 10, [FromQuery] string searchTerm = "")
         {
@@ -169,10 +197,16 @@ namespace SingularSystem.Controllers
                 page = Math.Max(page, 1);
                 var skip = (page - 1) * pageSize;
 
+                var currentUser = await _userManager.FindByIdAsync(CurrentUserId);
+                if (currentUser == null) return Unauthorized();
+
+                var roles = await _userManager.GetRolesAsync(currentUser);
+                var isAdmin = roles.Contains("Admin");
+
                 var query = _appDbContext.PsychologistQuestionnaires.IgnoreQueryFilters()
                                          .Include(s => s.Student).Include(st => st.Student!.School)
                                          .Include(u => u.User).AsNoTracking()
-                                         .WhereStudentInTenant(TenantContext);
+                                         .WhereStudentInTenant(TenantContext, isAdmin);
 
                 if (!string.IsNullOrWhiteSpace(searchTerm))
                 {
@@ -180,12 +214,6 @@ namespace SingularSystem.Controllers
                     query = query.Where(s => s.Student != null &&
                         s.Student.FullName.ToLower().Contains(term));
                 }
-
-                var currentUser = await _userManager.FindByIdAsync(CurrentUserId);
-                if (currentUser == null) return Unauthorized();
-
-                var roles = await _userManager.GetRolesAsync(currentUser);
-                var isAdmin = roles.Contains("Admin");
 
                 if (TenantContext?.IsPrivatePlan != true && !isAdmin)
                 {
@@ -247,6 +275,7 @@ namespace SingularSystem.Controllers
             }
         }
 
+        [Authorize(Policy = "ClinicalReadAccess")]
         [HttpGet("{id}")]
         public async Task<IActionResult> GetPsychologistQuestionnaire(Guid id)
         {
@@ -277,7 +306,7 @@ namespace SingularSystem.Controllers
 
                 var roles = await _userManager.GetRolesAsync(user);
 
-                if (questionnaire.Student != null && !HasStudentAccess(user, questionnaire.Student, roles))
+                if (!roles.Contains("Admin") && (questionnaire.Student == null || !HasStudentAccess(user, questionnaire.Student, roles)))
                 {
                     return Forbid();
                 }
@@ -318,7 +347,9 @@ namespace SingularSystem.Controllers
 
             try
             {
-                var questionnaire = await _appDbContext.PsychologistQuestionnaires.FirstOrDefaultAsync(s => s.ID == model.ID);
+                var questionnaire = await _appDbContext.PsychologistQuestionnaires
+                    .Include(s => s.Student).ThenInclude(st => st!.School)
+                    .FirstOrDefaultAsync(s => s.ID == model.ID);
 
                 if (questionnaire == null)
                 {
@@ -334,9 +365,30 @@ namespace SingularSystem.Controllers
                     });
                 }
 
-                if (User.IsInRole("Psychologist") && !string.Equals(questionnaire.UserID, CurrentUserId, StringComparison.Ordinal))
+                var currentUser = await _userManager.FindByIdAsync(CurrentUserId);
+                if (currentUser == null) return Unauthorized();
+                var roles = await _userManager.GetRolesAsync(currentUser);
+                var isAdmin = roles.Contains("Admin");
+
+                if (!isAdmin && (questionnaire.Student == null || !HasStudentAccess(currentUser, questionnaire.Student, roles)))
+                {
+                    return StatusCode(StatusCodes.Status403Forbidden, DocumentAccessDenied.Body());
+                }
+
+                if (!isAdmin && !string.Equals(questionnaire.UserID, CurrentUserId, StringComparison.Ordinal))
                 {
                     return Forbid();
+                }
+
+                var parentRootReport = await _appDbContext.Reports.AsNoTracking()
+                    .FirstOrDefaultAsync(r => r.PsychologistReportID == questionnaire.PsychologistReportID);
+                if (DocumentImmutabilityPolicy.IsImmutable(parentRootReport))
+                {
+                    return Conflict(new ApiResponse<object>
+                    {
+                        Success = false,
+                        Message = SingularSystem.Services.DocumentImmutabilityPolicy.ImmutableErrorMessage
+                    });
                 }
 
                 PsychologistQuestionnaireMapper.UpdateEntity(questionnaire, model);
@@ -386,7 +438,9 @@ namespace SingularSystem.Controllers
         {
             try
             {
-                var questionnaire = await _appDbContext.PsychologistQuestionnaires.FirstOrDefaultAsync(temp => temp.ID == id);
+                var questionnaire = await _appDbContext.PsychologistQuestionnaires
+                    .Include(s => s.Student).ThenInclude(st => st!.School)
+                    .FirstOrDefaultAsync(temp => temp.ID == id);
 
                 if (questionnaire == null)
                 {
@@ -402,9 +456,30 @@ namespace SingularSystem.Controllers
                     });
                 }
 
-                if (User.IsInRole("Psychologist") && !string.Equals(questionnaire.UserID, CurrentUserId, StringComparison.Ordinal))
+                var currentUser = await _userManager.FindByIdAsync(CurrentUserId);
+                if (currentUser == null) return Unauthorized();
+                var roles = await _userManager.GetRolesAsync(currentUser);
+                var isAdmin = roles.Contains("Admin");
+
+                if (!isAdmin && (questionnaire.Student == null || !HasStudentAccess(currentUser, questionnaire.Student, roles)))
+                {
+                    return StatusCode(StatusCodes.Status403Forbidden, DocumentAccessDenied.Body());
+                }
+
+                if (!isAdmin && !string.Equals(questionnaire.UserID, CurrentUserId, StringComparison.Ordinal))
                 {
                     return Forbid();
+                }
+
+                var parentRootReport = await _appDbContext.Reports.AsNoTracking()
+                    .FirstOrDefaultAsync(r => r.PsychologistReportID == questionnaire.PsychologistReportID);
+                if (DocumentImmutabilityPolicy.IsImmutable(parentRootReport))
+                {
+                    return Conflict(new ApiResponse<object>
+                    {
+                        Success = false,
+                        Message = SingularSystem.Services.DocumentImmutabilityPolicy.ImmutableErrorMessage
+                    });
                 }
 
                 _appDbContext.PsychologistQuestionnaires.Remove(questionnaire);

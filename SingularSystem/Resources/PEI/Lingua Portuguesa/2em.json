@@ -1,0 +1,34 @@
+{
+  "subject": "Língua Portuguesa",
+  "serie": "2º Ano - Ensino Médio",
+  "questions": [
+    {
+      "id": "EM13LP03",
+      "tipo": "Intertextualidade",
+      "pergunta": "Analisa relações de intertextualidade e interdiscursividade em textos verbais, visuais ou audiovisuais?",
+      "sugestaoNao": "Comparar paródias, charges ou campanhas com seus textos-fonte lado a lado, destacando o que mudou e por quê.",
+      "sugestaoSimComMediacao": "Guiar a identificação da referência implícita com dicas sobre o gênero e o contexto cultural."
+    },
+    {
+      "id": "EM13LP06",
+      "tipo": "Efeitos de Sentido",
+      "pergunta": "Analisa efeitos de sentido decorrentes de escolhas vocabulares, ironia, humor e figuras de linguagem?",
+      "sugestaoNao": "Apresentar exemplos visuais (tirinhas e memes) destacando expressões figuradas e discutindo seu sentido literal e figurado.",
+      "sugestaoSimComMediacao": "Pedir que o estudante explique a intenção comunicativa de expressões destacadas com apoio de alternativas."
+    },
+    {
+      "id": "EM13LP16",
+      "tipo": "Oralidade e Apresentação",
+      "pergunta": "Produz e apresenta exposições orais ou seminários com apoio de roteiro e recursos multimodais?",
+      "sugestaoNao": "Permitir apresentações curtas em duplas ou em vídeo gravado usando cartões-guia com tópicos visuais.",
+      "sugestaoSimComMediacao": "Ensaiar previamente a sequência dos slides e oferecer feedback positivo sobre clareza e ritmo."
+    },
+    {
+      "id": "EM13LP46",
+      "tipo": "Literatura",
+      "pergunta": "Compartilha sentidos construídos na leitura de obras literárias, relacionando-as a questões contemporâneas?",
+      "sugestaoNao": "Trabalhar trechos curtos ou audiolivros com perguntas objetivas sobre personagens, conflitos e valores.",
+      "sugestaoSimComMediacao": "Conectar o enredo literário a filmes, músicas ou situações do cotidiano do estudante."
+    }
+  ]
+}

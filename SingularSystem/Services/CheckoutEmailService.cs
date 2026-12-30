@@ -66,6 +66,7 @@ namespace SingularSystem.Services
                 CheckoutEmailType.Reactivation => RenderReactivation(request),
                 CheckoutEmailType.PasswordReset => RenderPasswordReset(request),
                 CheckoutEmailType.BlockedPurchaseSupportAlert => RenderBlockedPurchaseSupportAlert(request),
+                CheckoutEmailType.BlockedPurchaseBuyerNotice => RenderBlockedPurchaseBuyerNotice(request),
                 _ => throw new ArgumentOutOfRangeException(nameof(request.EmailType), request.EmailType, "Tipo de e-mail de checkout inválido.")
             };
         }
@@ -237,6 +238,30 @@ namespace SingularSystem.Services
     <li><strong>Data e hora do bloqueio (UTC):</strong> {formattedUtc}</li>
 </ul>
 <p><strong>Instrução operacional:</strong> {operationalInstruction}</p>";
+
+            return new RenderedCheckoutEmail(subject, EmailLayout.Wrap(subject, innerHtml));
+        }
+
+        private static RenderedCheckoutEmail RenderBlockedPurchaseBuyerNotice(CheckoutEmailDispatchRequest request)
+        {
+            var safeName = WebUtility.HtmlEncode(string.IsNullOrWhiteSpace(request.RecipientName) ? "Titular" : request.RecipientName.Trim());
+            var safeOrderId = WebUtility.HtmlEncode(string.IsNullOrWhiteSpace(request.ExternalOrderId) ? "desconhecido" : request.ExternalOrderId.Trim());
+            var safeReason = WebUtility.HtmlEncode(string.IsNullOrWhiteSpace(request.SuspensionReason)
+                ? "Política automatizada de prevenção a fraudes e reembolsos recorrentes."
+                : request.SuspensionReason.Trim());
+            const string dpoEmail = "privacidade@singularsystem.com.br";
+
+            var subject = $"Singular System — Aviso sobre revisão do pedido {safeOrderId}";
+
+            var innerHtml = $@"
+<h2 style=""margin-top: 0; color: {EmailLayout.PrimaryColor};"">Provisionamento automático retido para revisão humana</h2>
+<p>Olá, {safeName}.</p>
+<p>Informamos que a liberação automática do pedido <strong>{safeOrderId}</strong> foi temporariamente retida com base na nossa <strong>{safeReason}</strong>.</p>
+<p>Em conformidade com o <strong>art. 20, §1º da LGPD (Lei nº 13.709/2018)</strong>, você tem direito a solicitar informações claras sobre os critérios adotados e a <strong>revisão humana</strong> desta decisão automatizada.</p>
+<p>Para solicitar revisão ou reembolso, entre em contato com o nosso canal de Privacidade / DPO informando o código do pedido <strong>{safeOrderId}</strong>:</p>
+<p style=""background-color: {EmailLayout.BackgroundColor}; padding: 12px 18px; border-radius: 6px;"">
+    <strong>Canal de Revisão Humana e DPO:</strong> <a href=""mailto:{dpoEmail}?subject=Revisao%20LGPD%20Art%2020%20-%20{Uri.EscapeDataString(request.ExternalOrderId ?? string.Empty)}"">{dpoEmail}</a>
+</p>";
 
             return new RenderedCheckoutEmail(subject, EmailLayout.Wrap(subject, innerHtml));
         }

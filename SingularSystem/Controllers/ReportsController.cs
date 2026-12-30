@@ -17,6 +17,7 @@ using SingularSystem.Domain.Tenancy;
 namespace SingularSystem.Controllers
 {
     [Authorize]
+    [PlanFeatureAuthorize("Empresa", "Publico")]
     [Route("api/v1/[controller]")]
     [ApiController]
     public class ReportsController : BaseController
@@ -178,7 +179,8 @@ namespace SingularSystem.Controllers
                 return BadRequest(new ApiResponse<object>
                 {
                     Success = false,
-                    Message = $"Ocorreu um erro ao bloquear assinaturas antigas. {ex.Message}"
+                    Message = "Ocorreu um erro ao bloquear assinaturas antigas.",
+                    Data = new { TraceId = HttpContext?.TraceIdentifier }
                 });
             }
         }
@@ -314,6 +316,8 @@ namespace SingularSystem.Controllers
 
             if (!isAdmin)
             {
+                query = query.Where(s => s.TenantId == null || s.TenantId == "");
+
                 if (isCoordinator || isPrincipal)
                 {
                     query = query.Where(s => (s.City == currentUser.City && s.State == currentUser.State) ||
@@ -434,7 +438,7 @@ namespace SingularSystem.Controllers
 
         #region CREATE
         [NoSecretary]
-        [PlanFeatureAuthorize("Empresa", "Publico")]
+        [Authorize(Policy = "ClinicalWriteAccess")]
         [HttpPost]
         public async Task<IActionResult> CreateReport([FromBody] ReportRequest model)
         {
@@ -452,6 +456,24 @@ namespace SingularSystem.Controllers
                 if (user == null)
                 {
                     return Unauthorized();
+                }
+
+                var student = await _appDbContext.Students.AsNoTracking()
+                    .Include(s => s.School)
+                    .FirstOrDefaultAsync(s => s.ID == model.StudentID);
+                if (student == null)
+                {
+                    return NotFound(new ApiResponse<object>
+                    {
+                        Success = false,
+                        Message = $"Estudante com ID {model.StudentID} não encontrado"
+                    });
+                }
+
+                var roles = await _userManager.GetRolesAsync(user);
+                if (!HasStudentAccess(user, student, roles))
+                {
+                    return StatusCode(StatusCodes.Status403Forbidden, DocumentAccessDenied.Body());
                 }
 
                 var reportAlreadyCreated = await _appDbContext.Reports.AsNoTracking()
@@ -554,7 +576,7 @@ namespace SingularSystem.Controllers
         #endregion
 
         [HttpPost("sync-pending")]
-        [Authorize]
+        [Authorize(Policy = "AdminOnly")]
         public async Task<IActionResult> SyncPendingReports()
         {
             try
@@ -675,13 +697,14 @@ namespace SingularSystem.Controllers
             }
         }
 
+        [NoSecretary]
         [HttpGet]
         public async Task<IActionResult> GetReports([FromQuery] int page = 1, [FromQuery] int pageSize = 10, [FromQuery] string state = "", [FromQuery] string city = "", [FromQuery] string schoolID = "", [FromQuery] string searchTerm = "", [FromQuery] string status = "", [FromQuery] string pendingProfessional = "", [FromQuery] int? year = null, [FromQuery] int? month = null, [FromQuery] bool onlyMyReports = false, [FromQuery] string myStatus = "")
         {
             try
             {
                 const int maxPageSize = 50;
-                pageSize = Math.Min(pageSize, maxPageSize);
+                pageSize = Math.Clamp(pageSize, 1, maxPageSize);
                 page = Math.Max(page, 1);
                 var skip = (page - 1) * pageSize;
 
@@ -874,6 +897,7 @@ namespace SingularSystem.Controllers
             }
         }
 
+        [NoSecretary]
         [HttpGet("all")]
         public async Task<IActionResult> GetAllReportsNoPagination([FromQuery] string state = "", [FromQuery] string city = "", [FromQuery] string schoolID = "", [FromQuery] string searchTerm = "", [FromQuery] string status = "", [FromQuery] string pendingProfessional = "", [FromQuery] int? year = null, [FromQuery] int? month = null, [FromQuery] bool onlyMyReports = false, [FromQuery] string myStatus = "")
         {
@@ -967,6 +991,7 @@ namespace SingularSystem.Controllers
 
                 var students = await query
                     .OrderBy(s => s.FullName)
+                    .Take(500)
                     .ToListAsync();
 
                 var studentIds = students.Select(s => s.ID).ToList();
@@ -1029,6 +1054,7 @@ namespace SingularSystem.Controllers
 
         [NoSecretary]
         [HttpGet("{id}")]
+        [SingularSystem.Filters.ClinicalAccessAudited("Report")]
         public async Task<IActionResult> GetReport(Guid id)
         {
             try
@@ -1075,7 +1101,7 @@ namespace SingularSystem.Controllers
 
                 var roles = await _userManager.GetRolesAsync(user);
 
-                if (report.Student != null && !HasStudentAccess(user, report.Student, roles))
+                if (!roles.Contains("Admin") && (report.Student == null || !HasStudentAccess(user, report.Student, roles)))
                 {
                     return Forbid();
                 }
@@ -1201,14 +1227,19 @@ namespace SingularSystem.Controllers
         }
 
         [NoSecretary]
+        [Authorize(Policy = "ClinicalWriteAccess")]
         [HttpPatch("{id}/conclusions")]
         public async Task<IActionResult> UpdateConclusions(Guid id, [FromBody] UpdateReportConclusionsRequest model)
         {
             try
             {
-                var isAdmin = User.IsInRole("Admin");
+                var currentUser = await _userManager.FindByIdAsync(CurrentUserId);
+                if (currentUser == null) return Unauthorized();
+                var roles = await _userManager.GetRolesAsync(currentUser);
+                var isAdmin = roles.Contains("Admin");
 
                 var report = await _appDbContext.Reports
+                    .Include(r => r.Student).ThenInclude(s => s!.School)
                     .Include(r => r.SocialWorkerReport)
                     .Include(r => r.PsychologistReport)
                     .Include(r => r.PsychopedagogueReport)
@@ -1219,8 +1250,24 @@ namespace SingularSystem.Controllers
                     return NotFound(new ApiResponse<object> { Success = false, Message = "Relatório não encontrado" });
                 }
 
+                if (!isAdmin && (report.Student == null || !HasStudentAccess(currentUser, report.Student, roles)))
+                {
+                    return StatusCode(StatusCodes.Status403Forbidden, DocumentAccessDenied.Body());
+                }
+
+                if (DocumentImmutabilityPolicy.IsImmutable(report))
+                {
+                    return Conflict(new ApiResponse<object>
+                    {
+                        Success = false,
+                        Message = SingularSystem.Services.DocumentImmutabilityPolicy.ImmutableErrorMessage
+                    });
+                }
+
                 if (model.SocialWorkerConclusion != null && report.SocialWorkerReport != null)
                 {
+                    if (!isAdmin && !roles.Contains("SocialWork"))
+                        return Forbid();
                     if (!isAdmin && report.SocialWorkerReport.UserID != null && !string.Equals(report.SocialWorkerReport.UserID, CurrentUserId, StringComparison.Ordinal))
                         return Forbid();
 
@@ -1231,6 +1278,8 @@ namespace SingularSystem.Controllers
 
                 if (model.PsychologistConclusion != null && report.PsychologistReport != null)
                 {
+                    if (!isAdmin && !roles.Contains("Psychologist"))
+                        return Forbid();
                     if (!isAdmin && report.PsychologistReport.UserID != null && !string.Equals(report.PsychologistReport.UserID, CurrentUserId, StringComparison.Ordinal))
                         return Forbid();
 
@@ -1241,6 +1290,8 @@ namespace SingularSystem.Controllers
 
                 if (model.PsychopedagogueConclusion != null && report.PsychopedagogueReport != null)
                 {
+                    if (!isAdmin && !roles.Contains("Psychopedagogue"))
+                        return Forbid();
                     if (!isAdmin && report.PsychopedagogueReport.UserID != null && !string.Equals(report.PsychopedagogueReport.UserID, CurrentUserId, StringComparison.Ordinal))
                         return Forbid();
 
@@ -1324,6 +1375,7 @@ namespace SingularSystem.Controllers
 
         #region DELETE
         [NoSecretary]
+        [Authorize(Policy = "ClinicalWriteAccess")]
         [HttpDelete("{id}")]
         public async Task<IActionResult> DeleteReport(Guid id)
         {
@@ -1335,7 +1387,14 @@ namespace SingularSystem.Controllers
                 }
 
                 var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
-                var report = await _appDbContext.Reports.Include(p => p.PsychologistReport).ThenInclude(pr => pr!.AdaptiveBehaviorScaleDI)
+                var currentUser = await _userManager.FindByIdAsync(CurrentUserId);
+                if (currentUser == null) return Unauthorized();
+                var roles = await _userManager.GetRolesAsync(currentUser);
+                var isAdmin = roles.Contains("Admin");
+
+                var report = await _appDbContext.Reports
+                                                        .Include(r => r.Student).ThenInclude(s => s!.School)
+                                                        .Include(p => p.PsychologistReport).ThenInclude(pr => pr!.AdaptiveBehaviorScaleDI)
                                                         .Include(p => p.PsychologistReport).ThenInclude(pr => pr!.SnapIVQuestionnaire)
                                                         .Include(p => p.PsychologistReport).ThenInclude(pr => pr!.PsychologistQuestionnaire)
                                                         .Include(p => p.PsychopedagogueReport).ThenInclude(pp => pp!.PsychopedagogueQuestionnaire)
@@ -1359,8 +1418,13 @@ namespace SingularSystem.Controllers
                     });
                 }
 
-                if (!User.IsInRole("Admin"))
+                if (!isAdmin)
                 {
+                    if (report.Student == null || !HasStudentAccess(currentUser, report.Student, roles))
+                    {
+                        return StatusCode(StatusCodes.Status403Forbidden, DocumentAccessDenied.Body());
+                    }
+
                     var isCreator =
                         (report.SocialWorkerReport != null && string.Equals(report.SocialWorkerReport.UserID, CurrentUserId, StringComparison.Ordinal)) ||
                         (report.PsychologistReport != null && string.Equals(report.PsychologistReport.UserID, CurrentUserId, StringComparison.Ordinal)) ||
@@ -1370,6 +1434,15 @@ namespace SingularSystem.Controllers
                     {
                         return Forbid();
                     }
+                }
+
+                if (DocumentImmutabilityPolicy.IsImmutable(report))
+                {
+                    return Conflict(new ApiResponse<object>
+                    {
+                        Success = false,
+                        Message = SingularSystem.Services.DocumentImmutabilityPolicy.ImmutableErrorMessage
+                    });
                 }
 
                 if (report.PsychologistReport != null)
@@ -1418,6 +1491,16 @@ namespace SingularSystem.Controllers
                 }
                     
 
+                var resultDocDelete = await _zapSignService.DeleteDoc(report.ID, "report");
+
+                var validations = await _appDbContext.DocumentValidations
+                    .Where(v => v.DocumentId == report.ID)
+                    .ToListAsync();
+                if (validations.Count > 0)
+                {
+                    _appDbContext.DocumentValidations.RemoveRange(validations);
+                }
+
                 _appDbContext.Reports.Remove(report);
                 await _appDbContext.SaveChangesAsync();
 
@@ -1433,8 +1516,6 @@ namespace SingularSystem.Controllers
                     Action = "Delete"
                 });
                 await _appDbContext.SaveChangesAsync();
-
-                var resultDocDelete = await _zapSignService.DeleteDoc(report.ID, "report");
 
                 if (!resultDocDelete)
                 {

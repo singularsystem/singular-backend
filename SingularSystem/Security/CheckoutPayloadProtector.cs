@@ -12,13 +12,37 @@ namespace SingularSystem.Security
     public sealed class CheckoutPayloadProtector
     {
         public const string Purpose = "CheckoutAudit.Payload";
+        public const string TokenPurpose = "SingularSystem.Checkout.FirstAccessToken.v1";
+        public const string ProtectedTokenPrefix = "dpv1:";
 
         private readonly IDataProtector _protector;
+        private readonly IDataProtector _tokenProtector;
 
         public CheckoutPayloadProtector(IDataProtectionProvider provider)
         {
             ArgumentNullException.ThrowIfNull(provider);
             _protector = provider.CreateProtector(Purpose);
+            _tokenProtector = provider.CreateProtector(TokenPurpose);
+        }
+
+        public string ProtectToken(string plainToken)
+        {
+            ArgumentNullException.ThrowIfNull(plainToken);
+            if (plainToken.StartsWith(ProtectedTokenPrefix, StringComparison.Ordinal))
+            {
+                return plainToken;
+            }
+            return ProtectedTokenPrefix + _tokenProtector.Protect(plainToken);
+        }
+
+        public string UnprotectToken(string token)
+        {
+            ArgumentNullException.ThrowIfNull(token);
+            if (!token.StartsWith(ProtectedTokenPrefix, StringComparison.Ordinal))
+            {
+                return token;
+            }
+            return _tokenProtector.Unprotect(token[ProtectedTokenPrefix.Length..]);
         }
 
         public byte[] Protect(byte[] rawBody)
