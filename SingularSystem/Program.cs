@@ -597,7 +597,7 @@ app.UseHangfireDashboard("/hangfire", new DashboardOptions
 
 app.MapHub<NotificationHub>("/api/hub/notifications").RequireCors("MyPolicy").RequireAuthorization();
 app.MapControllers();
-app.MapHealthChecks("/health");
+app.MapHealthChecks("/health").AllowAnonymous();
 
 // task 9.4: job Hangfire recorrente de sincronização a cada 300s (5 min) chamando
 // SyncPendingDocuments() via ISignatureService (Req 6.5). O job resolve a implementação ativa

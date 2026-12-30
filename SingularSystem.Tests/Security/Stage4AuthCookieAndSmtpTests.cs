@@ -150,5 +150,24 @@ namespace SingularSystem.Tests.Security
             var content = File.ReadAllText(dockerfilePath!);
             Assert.Contains("-H \"Host: api.singularsystem.com.br\"", content);
         }
+
+        [Fact]
+        public void Program_maps_healthcheck_as_allow_anonymous()
+        {
+            var dir = new DirectoryInfo(AppContext.BaseDirectory);
+            string? programPath = null;
+            while (dir != null)
+            {
+                var c1 = Path.Combine(dir.FullName, "SingularSystem", "Program.cs");
+                if (File.Exists(c1)) { programPath = c1; break; }
+                var c2 = Path.Combine(dir.FullName, "singular-backend", "SingularSystem", "Program.cs");
+                if (File.Exists(c2)) { programPath = c2; break; }
+                dir = dir.Parent;
+            }
+
+            Assert.NotNull(programPath);
+            var content = File.ReadAllText(programPath!);
+            Assert.Contains("app.MapHealthChecks(\"/health\").AllowAnonymous();", content);
+        }
     }
 }
