@@ -7,8 +7,7 @@ namespace SingularSystem.Domain.Security
 {
     public sealed record MfaStatusDto(
         bool TwoFactorEnabled,
-        bool IsMandatoryForUser,
-        int RecoveryCodesLeft);
+        bool IsMandatoryForUser);
 
     public sealed record MfaSetupDto(
         string SharedKey,
@@ -20,10 +19,10 @@ namespace SingularSystem.Domain.Security
 
     public sealed record MfaDisableRequest(string CurrentPassword, string? Code = null);
 
-    public sealed record MfaVerifyLoginRequest(string ChallengeToken, string? Code = null, string? RecoveryCode = null);
+    public sealed record MfaVerifyLoginRequest(string ChallengeToken, string? Code = null);
 
-    public sealed record MfaRecoveryCodesDto(
-        IReadOnlyList<string> RecoveryCodes,
+    public sealed record MfaEnableResultDto(
+        bool TwoFactorEnabled,
         System.DateTime? TokenExpiration = null);
 
     public sealed record MfaOperationResult<T>(
@@ -37,7 +36,7 @@ namespace SingularSystem.Domain.Security
     {
         Task<MfaOperationResult<MfaStatusDto>> GetStatusAsync(ApplicationUser user, IList<string> roles);
         Task<MfaOperationResult<MfaSetupDto>> BeginSetupAsync(ApplicationUser user);
-        Task<MfaOperationResult<MfaRecoveryCodesDto>> EnableAsync(
+        Task<MfaOperationResult<MfaEnableResultDto>> EnableAsync(
             ApplicationUser user,
             IList<string> roles,
             string code,
@@ -47,12 +46,8 @@ namespace SingularSystem.Domain.Security
             IList<string> roles,
             string currentPassword,
             CancellationToken cancellationToken = default);
-        Task<MfaOperationResult<MfaRecoveryCodesDto>> RegenerateRecoveryCodesAsync(
-            ApplicationUser user,
-            IList<string> roles,
-            CancellationToken cancellationToken = default);
         string CreateLoginChallengeToken(ApplicationUser user);
         bool TryValidateLoginChallengeToken(string challengeToken, out string userId);
-        Task<bool> VerifyLoginCodeAsync(ApplicationUser user, string? totpCode, string? recoveryCode);
+        Task<bool> VerifyLoginCodeAsync(ApplicationUser user, string? totpCode);
     }
 }

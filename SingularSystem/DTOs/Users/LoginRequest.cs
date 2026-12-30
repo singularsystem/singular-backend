@@ -17,6 +17,4 @@ public class LoginRequest
     public bool RememberMe { get; set; }
 
     public string? MfaCode { get; set; }
-
-    public string? RecoveryCode { get; set; }
 }

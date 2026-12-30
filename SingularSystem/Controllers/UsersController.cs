@@ -916,7 +916,7 @@ namespace SingularSystem.Controllers
 
                     if (user.TwoFactorEnabled && _mfaService is not null)
                     {
-                        var hasMfaInput = !string.IsNullOrWhiteSpace(model.MfaCode) || !string.IsNullOrWhiteSpace(model.RecoveryCode);
+                        var hasMfaInput = !string.IsNullOrWhiteSpace(model.MfaCode);
                         if (!hasMfaInput)
                         {
                             var challengeToken = _mfaService.CreateLoginChallengeToken(user);
@@ -943,7 +943,7 @@ namespace SingularSystem.Controllers
                             });
                         }
 
-                        var mfaOk = await _mfaService.VerifyLoginCodeAsync(user, model.MfaCode, model.RecoveryCode);
+                        var mfaOk = await _mfaService.VerifyLoginCodeAsync(user, model.MfaCode);
                         if (!mfaOk)
                         {
                             await RecordSecurityAuditAsync(
@@ -2516,7 +2516,7 @@ namespace SingularSystem.Controllers
             }
 
             var roles = await _userManager.GetRolesAsync(user);
-            var valid = await _mfaService.VerifyLoginCodeAsync(user, request.Code, request.RecoveryCode);
+            var valid = await _mfaService.VerifyLoginCodeAsync(user, request.Code);
             if (!valid)
             {
                 await RecordSecurityAuditAsync(
@@ -2532,7 +2532,7 @@ namespace SingularSystem.Controllers
                 {
                     Success = false,
                     ErrorCode = "INVALID_MFA_CODE",
-                    Message = "Código 2FA ou código de recuperação inválido."
+                    Message = "Código 2FA inválido ou expirado."
                 });
             }
 
@@ -2637,12 +2637,12 @@ namespace SingularSystem.Controllers
             var (newToken, newExpiresAtUtc) = GenerateJwtToken(refreshedUser, roles);
             SetAuthCookie(newToken, newExpiresAtUtc);
 
-            return Ok(new ApiResponse<SingularSystem.Domain.Security.MfaRecoveryCodesDto>
+            return Ok(new ApiResponse<SingularSystem.Domain.Security.MfaEnableResultDto>
             {
                 Success = true,
                 Message = result.Message,
-                Data = new SingularSystem.Domain.Security.MfaRecoveryCodesDto(
-                    result.Data!.RecoveryCodes,
+                Data = new SingularSystem.Domain.Security.MfaEnableResultDto(
+                    true,
                     newExpiresAtUtc)
             });
         }
@@ -2671,43 +2671,6 @@ namespace SingularSystem.Controllers
                 Success = result.Success,
                 ErrorCode = result.ErrorCode,
                 Message = result.Message
-            });
-        }
-
-        [HttpPost("mfa/recovery-codes")]
-        [Authorize]
-        public async Task<IActionResult> RegenerateMfaRecoveryCodes(CancellationToken cancellationToken)
-        {
-            if (_mfaService is null)
-                return StatusCode(StatusCodes.Status503ServiceUnavailable, new ApiResponse<object> { Success = false, Message = "Serviço MFA indisponível." });
-
-            var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
-            var user = string.IsNullOrEmpty(userId) ? null : await _userManager.FindByIdAsync(userId);
-            if (user is null) return Unauthorized();
-
-            var roles = await _userManager.GetRolesAsync(user);
-            var result = await _mfaService.RegenerateRecoveryCodesAsync(user, roles, cancellationToken);
-            if (!result.Success)
-            {
-                return StatusCode(result.StatusCode, new ApiResponse<object>
-                {
-                    Success = false,
-                    ErrorCode = result.ErrorCode,
-                    Message = result.Message
-                });
-            }
-
-            var refreshedUser = await _userManager.FindByIdAsync(userId!) ?? user;
-            var (newToken, newExpiresAtUtc) = GenerateJwtToken(refreshedUser, roles);
-            SetAuthCookie(newToken, newExpiresAtUtc);
-
-            return Ok(new ApiResponse<SingularSystem.Domain.Security.MfaRecoveryCodesDto>
-            {
-                Success = true,
-                Message = result.Message,
-                Data = new SingularSystem.Domain.Security.MfaRecoveryCodesDto(
-                    result.Data!.RecoveryCodes,
-                    newExpiresAtUtc)
             });
         }
     }

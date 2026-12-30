@@ -393,7 +393,7 @@ namespace SingularSystem.Tests.Security
             var validCode = ComputeTotp(setup.Data!.SharedKey);
             var enable = await mfa.EnableAsync(admin, new[] { "Admin" }, validCode);
             Assert.True(enable.Success, $"{enable.ErrorCode}: {enable.Message}");
-            Assert.Equal(10, enable.Data!.RecoveryCodes.Count);
+            Assert.True(enable.Data!.TwoFactorEnabled);
 
             // Admin cannot disable
             var blockedDisable = await mfa.DisableAsync(admin, new[] { "Admin" }, "Strong#123!");
@@ -401,13 +401,12 @@ namespace SingularSystem.Tests.Security
             Assert.Equal(403, blockedDisable.StatusCode);
             Assert.Equal("MFA_REQUIRED_FOR_ADMIN", blockedDisable.ErrorCode);
 
-            // Challenge token + TOTP & recovery code login verification
+            // Challenge token + strict TOTP login verification
             var challenge = mfa.CreateLoginChallengeToken(admin);
             Assert.True(mfa.TryValidateLoginChallengeToken(challenge, out var challengeUserId));
             Assert.Equal(admin.Id, challengeUserId);
-            Assert.True(await mfa.VerifyLoginCodeAsync(admin, validCode, null));
-            Assert.True(await mfa.VerifyLoginCodeAsync(admin, null, enable.Data.RecoveryCodes[0]));
-            Assert.False(await mfa.VerifyLoginCodeAsync(admin, "000000", null));
+            Assert.True(await mfa.VerifyLoginCodeAsync(admin, validCode));
+            Assert.False(await mfa.VerifyLoginCodeAsync(admin, "000000"));
 
             // Opt-in regular user can enable and disable with password
             var regSetup = await mfa.BeginSetupAsync(regular);

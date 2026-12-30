@@ -37,16 +37,15 @@ namespace SingularSystem.Services
             _auditLogger = auditLogger;
         }
 
-        public async Task<MfaOperationResult<MfaStatusDto>> GetStatusAsync(ApplicationUser user, IList<string> roles)
+        public Task<MfaOperationResult<MfaStatusDto>> GetStatusAsync(ApplicationUser user, IList<string> roles)
         {
             var isMandatory = roles.Contains("Admin", StringComparer.OrdinalIgnoreCase);
-            var recoveryLeft = await _userManager.CountRecoveryCodesAsync(user);
-            return new MfaOperationResult<MfaStatusDto>(
+            return Task.FromResult(new MfaOperationResult<MfaStatusDto>(
                 true,
                 200,
                 null,
                 "Status de autenticação em dois fatores (2FA).",
-                new MfaStatusDto(user.TwoFactorEnabled, isMandatory, recoveryLeft));
+                new MfaStatusDto(user.TwoFactorEnabled, isMandatory)));
         }
 
         public async Task<MfaOperationResult<MfaSetupDto>> BeginSetupAsync(ApplicationUser user)
@@ -78,7 +77,7 @@ namespace SingularSystem.Services
                 new MfaSetupDto(unformattedKey!, formatted, otpUri, qrCodeDataUri));
         }
 
-        public async Task<MfaOperationResult<MfaRecoveryCodesDto>> EnableAsync(
+        public async Task<MfaOperationResult<MfaEnableResultDto>> EnableAsync(
             ApplicationUser user,
             IList<string> roles,
             string code,
@@ -87,7 +86,7 @@ namespace SingularSystem.Services
             var normalizedCode = NormalizeCode(code);
             if (normalizedCode.Length != 6)
             {
-                return new MfaOperationResult<MfaRecoveryCodesDto>(
+                return new MfaOperationResult<MfaEnableResultDto>(
                     false, 400, "INVALID_MFA_CODE", "Informe o código TOTP de 6 dígitos.");
             }
 
@@ -98,13 +97,11 @@ namespace SingularSystem.Services
 
             if (!isValid)
             {
-                return new MfaOperationResult<MfaRecoveryCodesDto>(
+                return new MfaOperationResult<MfaEnableResultDto>(
                     false, 400, "INVALID_MFA_CODE", "Código TOTP inválido ou expirado.");
             }
 
             await _userManager.SetTwoFactorEnabledAsync(user, true);
-            var recoveryCodes = (await _userManager.GenerateNewTwoFactorRecoveryCodesAsync(user, 10))?.ToList()
-                                ?? new List<string>();
 
             if (_auditLogger is not null)
             {
@@ -119,12 +116,12 @@ namespace SingularSystem.Services
                     StatusCode: 200), cancellationToken);
             }
 
-            return new MfaOperationResult<MfaRecoveryCodesDto>(
+            return new MfaOperationResult<MfaEnableResultDto>(
                 true,
                 200,
                 null,
-                "Autenticação em dois fatores (2FA) ativada. Guarde os códigos de recuperação em local seguro.",
-                new MfaRecoveryCodesDto(recoveryCodes));
+                "Autenticação em dois fatores (2FA) ativada.",
+                new MfaEnableResultDto(true));
         }
 
         public async Task<MfaOperationResult<bool>> DisableAsync(
@@ -167,41 +164,6 @@ namespace SingularSystem.Services
             return new MfaOperationResult<bool>(true, 200, null, "Autenticação em dois fatores (2FA) desativada.", true);
         }
 
-        public async Task<MfaOperationResult<MfaRecoveryCodesDto>> RegenerateRecoveryCodesAsync(
-            ApplicationUser user,
-            IList<string> roles,
-            CancellationToken cancellationToken = default)
-        {
-            if (!user.TwoFactorEnabled)
-            {
-                return new MfaOperationResult<MfaRecoveryCodesDto>(
-                    false, 400, "MFA_NOT_ENABLED", "Ative o 2FA antes de gerar novos códigos de recuperação.");
-            }
-
-            var codes = (await _userManager.GenerateNewTwoFactorRecoveryCodesAsync(user, 10))?.ToList()
-                        ?? new List<string>();
-
-            if (_auditLogger is not null)
-            {
-                await _auditLogger.LogAsync(new SecurityAuditEntry(
-                    EventType: "MfaRecoveryCodesRegenerated",
-                    Outcome: "Success",
-                    ActorUserId: user.Id,
-                    ActorRole: string.Join(",", roles),
-                    TenantId: user.TenantId,
-                    TargetEntityType: nameof(ApplicationUser),
-                    TargetEntityId: user.Id,
-                    StatusCode: 200), cancellationToken);
-            }
-
-            return new MfaOperationResult<MfaRecoveryCodesDto>(
-                true,
-                200,
-                null,
-                "Novos códigos de recuperação gerados. Os códigos anteriores foram invalidados.",
-                new MfaRecoveryCodesDto(codes));
-        }
-
         public string CreateLoginChallengeToken(ApplicationUser user)
         {
             var payload = $"{user.Id}|{user.SecurityStamp ?? string.Empty}";
@@ -228,29 +190,19 @@ namespace SingularSystem.Services
             }
         }
 
-        public async Task<bool> VerifyLoginCodeAsync(ApplicationUser user, string? totpCode, string? recoveryCode)
+        public async Task<bool> VerifyLoginCodeAsync(ApplicationUser user, string? totpCode)
         {
-            if (!string.IsNullOrWhiteSpace(totpCode))
-            {
-                var normalized = NormalizeCode(totpCode);
-                if (normalized.Length == 6)
-                {
-                    var ok = await _userManager.VerifyTwoFactorTokenAsync(
-                        user,
-                        _userManager.Options.Tokens.AuthenticatorTokenProvider,
-                        normalized);
-                    if (ok) return true;
-                }
-            }
+            if (string.IsNullOrWhiteSpace(totpCode))
+                return false;
 
-            if (!string.IsNullOrWhiteSpace(recoveryCode))
-            {
-                var trimmedRecovery = recoveryCode.Trim();
-                var redeem = await _userManager.RedeemTwoFactorRecoveryCodeAsync(user, trimmedRecovery);
-                if (redeem.Succeeded) return true;
-            }
+            var normalized = NormalizeCode(totpCode);
+            if (normalized.Length != 6)
+                return false;
 
-            return false;
+            return await _userManager.VerifyTwoFactorTokenAsync(
+                user,
+                _userManager.Options.Tokens.AuthenticatorTokenProvider,
+                normalized);
         }
 
         private static string NormalizeCode(string? raw) =>
